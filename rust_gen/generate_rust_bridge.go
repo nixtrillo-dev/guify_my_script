@@ -98,7 +98,7 @@ pub extern "C" fn Rust{{.GoName}}({{range $i, $arg := .Args}}{{if $i}}, {{end}}{
     };
 {{end}}{{end}}
 {{if .HasErrorReturn}}
-    let result = {{.CallPrefix}}{{.RustName}}({{range $i, $arg := .Args}}{{if $i}}, {{end}}{{if eq $arg.RawType "String"}}rust_{{$arg.Name}}.to_string(){{else if eq $arg.RawType "&String"}}&rust_{{$arg.Name}}.to_string(){{else if eq $arg.RawType "Option<&str>"}}rust_{{$arg.Name}}.as_deref(){{else}}rust_{{$arg.Name}}{{end}}{{end}});
+    let result = {{.CallPrefix}}{{.RustName}}({{range $i, $arg := .Args}}{{if $i}}, {{end}}{{if eq $arg.RawType "String"}}rust_{{$arg.Name}}.to_string(){{else if eq $arg.RawType "&String"}}&rust_{{$arg.Name}}.to_string(){{else if eq $arg.RawType "Option<&str>"}}rust_{{$arg.Name}}.as_deref(){{else if or (eq $arg.RawType "&Path") (eq $arg.RawType "&std::path::Path")}}std::path::Path::new(rust_{{$arg.Name}}){{else if or (eq $arg.RawType "PathBuf") (eq $arg.RawType "std::path::PathBuf")}}std::path::PathBuf::from(rust_{{$arg.Name}}){{else if or (eq $arg.RawType "&PathBuf") (eq $arg.RawType "&std::path::PathBuf")}}&std::path::PathBuf::from(rust_{{$arg.Name}}){{else}}rust_{{$arg.Name}}{{end}}{{end}});
     match result {
         Ok(_) => 1,
         Err(err) => {
@@ -107,7 +107,7 @@ pub extern "C" fn Rust{{.GoName}}({{range $i, $arg := .Args}}{{if $i}}, {{end}}{
         }
     }
 {{else}}
-    {{.CallPrefix}}{{.RustName}}({{range $i, $arg := .Args}}{{if $i}}, {{end}}{{if eq $arg.RawType "String"}}rust_{{$arg.Name}}.to_string(){{else if eq $arg.RawType "&String"}}&rust_{{$arg.Name}}.to_string(){{else if eq $arg.RawType "Option<&str>"}}rust_{{$arg.Name}}.as_deref(){{else}}rust_{{$arg.Name}}{{end}}{{end}});
+    {{.CallPrefix}}{{.RustName}}({{range $i, $arg := .Args}}{{if $i}}, {{end}}{{if eq $arg.RawType "String"}}rust_{{$arg.Name}}.to_string(){{else if eq $arg.RawType "&String"}}&rust_{{$arg.Name}}.to_string(){{else if eq $arg.RawType "Option<&str>"}}rust_{{$arg.Name}}.as_deref(){{else if or (eq $arg.RawType "&Path") (eq $arg.RawType "&std::path::Path")}}std::path::Path::new(rust_{{$arg.Name}}){{else if or (eq $arg.RawType "PathBuf") (eq $arg.RawType "std::path::PathBuf")}}std::path::PathBuf::from(rust_{{$arg.Name}}){{else if or (eq $arg.RawType "&PathBuf") (eq $arg.RawType "&std::path::PathBuf")}}&std::path::PathBuf::from(rust_{{$arg.Name}}){{else}}rust_{{$arg.Name}}{{end}}{{end}});
     1
 {{end}}
 }
@@ -198,12 +198,12 @@ fn main() {
         };
 {{end}}{{end}}
 {{if .HasErrorReturn}}
-        if let Err(err) = {{.CallPrefix}}{{.RustName}}({{range $i, $arg := .Args}}{{if $i}}, {{end}}{{if eq $arg.RawType "String"}}cli_{{$arg.Name}}.to_string(){{else if eq $arg.RawType "&String"}}&cli_{{$arg.Name}}.to_string(){{else if eq $arg.RawType "Option<&str>"}}cli_{{$arg.Name}}.as_deref(){{else}}cli_{{$arg.Name}}{{end}}{{end}}) {
+        if let Err(err) = {{.CallPrefix}}{{.RustName}}({{range $i, $arg := .Args}}{{if $i}}, {{end}}{{if eq $arg.RawType "String"}}cli_{{$arg.Name}}.to_string(){{else if eq $arg.RawType "&String"}}&cli_{{$arg.Name}}.to_string(){{else if eq $arg.RawType "Option<&str>"}}cli_{{$arg.Name}}.as_deref(){{else if or (eq $arg.RawType "&Path") (eq $arg.RawType "&std::path::Path")}}std::path::Path::new(cli_{{$arg.Name}}){{else if or (eq $arg.RawType "PathBuf") (eq $arg.RawType "std::path::PathBuf")}}std::path::PathBuf::from(cli_{{$arg.Name}}){{else if or (eq $arg.RawType "&PathBuf") (eq $arg.RawType "&std::path::PathBuf")}}&std::path::PathBuf::from(cli_{{$arg.Name}}){{else}}cli_{{$arg.Name}}{{end}}{{end}}) {
             eprintln!("Execution Failure: {err}");
             std::process::exit(1);
         }
 {{else}}
-        {{.CallPrefix}}{{.RustName}}({{range $i, $arg := .Args}}{{if $i}}, {{end}}{{if eq $arg.RawType "String"}}cli_{{$arg.Name}}.to_string(){{else if eq $arg.RawType "&String"}}&cli_{{$arg.Name}}.to_string(){{else if eq $arg.RawType "Option<&str>"}}cli_{{$arg.Name}}.as_deref(){{else}}cli_{{$arg.Name}}{{end}}{{end}});
+        {{.CallPrefix}}{{.RustName}}({{range $i, $arg := .Args}}{{if $i}}, {{end}}{{if eq $arg.RawType "String"}}cli_{{$arg.Name}}.to_string(){{else if eq $arg.RawType "&String"}}&cli_{{$arg.Name}}.to_string(){{else if eq $arg.RawType "Option<&str>"}}cli_{{$arg.Name}}.as_deref(){{else if or (eq $arg.RawType "&Path") (eq $arg.RawType "&std::path::Path")}}std::path::Path::new(cli_{{$arg.Name}}){{else if or (eq $arg.RawType "PathBuf") (eq $arg.RawType "std::path::PathBuf")}}std::path::PathBuf::from(cli_{{$arg.Name}}){{else if or (eq $arg.RawType "&PathBuf") (eq $arg.RawType "&std::path::PathBuf")}}&std::path::PathBuf::from(cli_{{$arg.Name}}){{else}}cli_{{$arg.Name}}{{end}}{{end}});
 {{end}}
 {{else}}
 {{if .HasErrorReturn}}
@@ -506,6 +506,14 @@ func GenerateRustBridge(inputPath, outputPath, excludePackages string, logLevelS
 	// extractRustMetadata resolves module paths relative to the file's owning crate
 	// directory. We process each crate separately and merge the results so the
 	// module paths (e.g. "core_utils::payments") are always correct.
+	// A promoted single-file project has source files directly under targetDir/src
+	// but no lib.rs, so discoverLibCrates does not classify targetDir as a lib crate.
+	// Treat targetDir as the owning crate in that layout; otherwise these files get
+	// collected above but silently skipped before endpoint extraction.
+	sourceCrateDirs := allLibCrateDirs
+	if len(sourceCrateDirs) == 0 {
+		sourceCrateDirs = []string{targetDir}
+	}
 	var (
 		allDynamicImports []string
 		allFunctions      []FuncMetaData
@@ -515,7 +523,7 @@ func GenerateRustBridge(inputPath, outputPath, excludePackages string, logLevelS
 	allEnums := make(map[string]RustEnumMeta)
 	for _, f := range targetFiles {
 		owner := ""
-		for _, dir := range allLibCrateDirs {
+		for _, dir := range sourceCrateDirs {
 			if strings.HasPrefix(f, filepath.Join(dir, "src")+string(filepath.Separator)) {
 				owner = dir
 				break
@@ -538,7 +546,7 @@ func GenerateRustBridge(inputPath, outputPath, excludePackages string, logLevelS
 		}
 	}
 
-	for _, crateDir := range allLibCrateDirs {
+	for _, crateDir := range sourceCrateDirs {
 		cName := getCrateName(crateDir)
 		if cName == "" {
 			cName = filepath.Base(crateDir)
@@ -1593,7 +1601,7 @@ func extractRustMetadata(targetDir, crateName string, targetFiles []string, excl
 			continue
 		}
 
-		parsedFns := parseRustFunctionsWithEnums(string(contentBytes), modulePath, includeFuncParams, enums)
+		parsedFns := parseRustFunctionsWithEnums(string(contentBytes), modulePath, includeFuncParams, enums, lvl)
 		for _, fn := range parsedFns {
 			// Duplicate endpoint name guard: two public functions that share the same
 			// bash_name would produce colliding extern "C" and CLI match entries.
@@ -1655,11 +1663,15 @@ func collectRustEnumsFromSource(code, modulePath string) map[string]RustEnumMeta
 
 // parseRustFunctions extracts public functions from Rust code text
 func parseRustFunctions(code, packageName string, includeFuncParams bool) []FuncMetaData {
-	return parseRustFunctionsWithEnums(code, packageName, includeFuncParams, collectRustEnumsFromSource(code, packageName))
+	return parseRustFunctionsWithEnums(code, packageName, includeFuncParams, collectRustEnumsFromSource(code, packageName), logger.LevelNone)
 }
 
-func parseRustFunctionsWithEnums(code, packageName string, includeFuncParams bool, enums map[string]RustEnumMeta) []FuncMetaData {
+func parseRustFunctionsWithEnums(code, packageName string, includeFuncParams bool, enums map[string]RustEnumMeta, logLevels ...logger.LogLevel) []FuncMetaData {
 	var results []FuncMetaData
+	logLevel := logger.LevelNone
+	if len(logLevels) > 0 {
+		logLevel = logLevels[0]
+	}
 
 	// Pre-process code: remove line & block comments while ignoring inside strings
 	cleaned := removeComments(code)
@@ -1692,6 +1704,7 @@ func parseRustFunctionsWithEnums(code, packageName string, includeFuncParams boo
 
 		args, hasUnsupported, hasFunc := parseRustParameters(rawParams)
 		hasUnsupported = false
+		var unsupportedArgs []string
 		for i := range args {
 			if args[i].Type == "string" {
 				if enumMeta, ok := enums[args[i].RawType]; ok {
@@ -1703,9 +1716,13 @@ func parseRustFunctionsWithEnums(code, packageName string, includeFuncParams boo
 			}
 			if _, _, ok := classifyRustType(args[i].RawType); !ok {
 				hasUnsupported = true
+				unsupportedArgs = append(unsupportedArgs, fmt.Sprintf("%s: %s", args[i].Name, args[i].RawType))
 			}
 		}
 		if hasUnsupported || (hasFunc && !includeFuncParams) {
+			if hasUnsupported {
+				logger.Warn(logLevel, "Rust public function %s::%s was not exposed because it has unsupported parameter type(s): %s. Consider using predictable bridge types such as strings, booleans, integers, or floats.", packageName, fnName, strings.Join(unsupportedArgs, ", "))
+			}
 			continue
 		}
 
@@ -1797,6 +1814,9 @@ func classifyRustType(typeStr string) (category string, rawType string, ok bool)
 
 	// String types
 	if clean == "&str" || clean == "&'static str" || clean == "& 'static str" || clean == "&'a str" || clean == "String" || clean == "&String" {
+		return "string", clean, true
+	}
+	if clean == "&Path" || clean == "&std::path::Path" || clean == "PathBuf" || clean == "std::path::PathBuf" || clean == "&PathBuf" || clean == "&std::path::PathBuf" {
 		return "string", clean, true
 	}
 
