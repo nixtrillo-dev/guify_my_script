@@ -53,6 +53,12 @@ type RustEnumMeta struct {
 	Variants []string
 }
 
+type rustEndpointScanStats struct {
+	Found              int
+	Exposed            int
+	SkippedUnsupported int
+}
+
 // TemplateWrapper packages data for rendering the Rust bridge
 type TemplateWrapper struct {
 	CrateName    string
@@ -518,6 +524,7 @@ func GenerateRustBridge(inputPath, outputPath, excludePackages string, logLevelS
 		allDynamicImports []string
 		allFunctions      []FuncMetaData
 		allNeedsStrconv   bool
+		endpointStats     rustEndpointScanStats
 	)
 	importSet := make(map[string]bool)
 	allEnums := make(map[string]RustEnumMeta)
@@ -566,10 +573,13 @@ func GenerateRustBridge(inputPath, outputPath, excludePackages string, logLevelS
 			continue
 		}
 
-		imports, fns, ns, err := extractRustMetadata(crateDir, cName, crateFiles, excludeMap, lvl, includeFuncParams, allEnums)
+		imports, fns, ns, crateStats, err := extractRustMetadata(crateDir, cName, crateFiles, excludeMap, lvl, includeFuncParams, allEnums)
 		if err != nil {
 			return "", "", err
 		}
+		endpointStats.Found += crateStats.Found
+		endpointStats.Exposed += crateStats.Exposed
+		endpointStats.SkippedUnsupported += crateStats.SkippedUnsupported
 		for _, imp := range imports {
 			if !importSet[imp] {
 				importSet[imp] = true
@@ -579,6 +589,17 @@ func GenerateRustBridge(inputPath, outputPath, excludePackages string, logLevelS
 		allFunctions = append(allFunctions, fns...)
 		if ns {
 			allNeedsStrconv = true
+		}
+	}
+
+	skippedEndpoints := endpointStats.Found - endpointStats.Exposed
+	logger.Info(lvl, "Rust endpoint scan: found %d public function(s), exposed %d, skipped %d (%d with unsupported parameter types).",
+		endpointStats.Found, endpointStats.Exposed, skippedEndpoints, endpointStats.SkippedUnsupported)
+	if endpointStats.Exposed == 0 {
+		if endpointStats.Found == 0 {
+			logger.Warn(lvl, "No public Rust functions were found for bridge generation. The generator considers module-level `pub fn` declarations; use narrower visibility such as `pub(crate)` for internal helpers.")
+		} else {
+			logger.Warn(lvl, "No Rust endpoints were exposed: all %d detected public function(s) were skipped. See the warnings above for unsupported signatures; use narrower visibility for internal helpers or add a public wrapper with bridge-supported parameters for intended actions.", endpointStats.Found)
 		}
 	}
 
@@ -1553,8 +1574,9 @@ func getCrateName(targetDir string) string {
 }
 
 // extractRustMetadata scans Rust source files to extract functions, types, and parameters
-func extractRustMetadata(targetDir, crateName string, targetFiles []string, excludeMap map[string]bool, lvl logger.LogLevel, includeFuncParams bool, externalEnums ...map[string]RustEnumMeta) ([]string, []FuncMetaData, bool, error) {
+func extractRustMetadata(targetDir, crateName string, targetFiles []string, excludeMap map[string]bool, lvl logger.LogLevel, includeFuncParams bool, externalEnums ...map[string]RustEnumMeta) ([]string, []FuncMetaData, bool, rustEndpointScanStats, error) {
 	var functions []FuncMetaData
+	var scanStats rustEndpointScanStats
 	importMap := make(map[string]bool)
 	needsStrconv := false
 	seenBashNames := make(map[string]string) // bashName → "crate::GoName" of first occurrence
@@ -1601,13 +1623,16 @@ func extractRustMetadata(targetDir, crateName string, targetFiles []string, excl
 			continue
 		}
 
-		parsedFns := parseRustFunctionsWithEnums(string(contentBytes), modulePath, includeFuncParams, enums, lvl)
+		parsedFns, fileStats := parseRustFunctionsWithEnumsAndStats(string(contentBytes), modulePath, includeFuncParams, enums, lvl)
+		scanStats.Found += fileStats.Found
+		scanStats.Exposed += fileStats.Exposed
+		scanStats.SkippedUnsupported += fileStats.SkippedUnsupported
 		for _, fn := range parsedFns {
 			// Duplicate endpoint name guard: two public functions that share the same
 			// bash_name would produce colliding extern "C" and CLI match entries.
 			qualifiedName := fmt.Sprintf("%s::%s", fn.PackageName, fn.RustName)
 			if firstSeen, collision := seenBashNames[fn.BashName]; collision {
-				return nil, nil, false, fmt.Errorf(
+				return nil, nil, false, scanStats, fmt.Errorf(
 					"duplicate endpoint name %q: %s and %s both map to the same CLI/export name — rename one of the exported functions to resolve the collision",
 					fn.BashName, firstSeen, qualifiedName,
 				)
@@ -1631,7 +1656,7 @@ func extractRustMetadata(targetDir, crateName string, targetFiles []string, excl
 		}
 	}
 
-	return dynamicImports, functions, needsStrconv, nil
+	return dynamicImports, functions, needsStrconv, scanStats, nil
 }
 
 func collectRustEnumsFromSource(code, modulePath string) map[string]RustEnumMeta {
@@ -1663,15 +1688,21 @@ func collectRustEnumsFromSource(code, modulePath string) map[string]RustEnumMeta
 
 // parseRustFunctions extracts public functions from Rust code text
 func parseRustFunctions(code, packageName string, includeFuncParams bool) []FuncMetaData {
-	return parseRustFunctionsWithEnums(code, packageName, includeFuncParams, collectRustEnumsFromSource(code, packageName), logger.LevelNone)
+	return parseRustFunctionsWithEnums(code, packageName, includeFuncParams, collectRustEnumsFromSource(code, packageName))
 }
 
 func parseRustFunctionsWithEnums(code, packageName string, includeFuncParams bool, enums map[string]RustEnumMeta, logLevels ...logger.LogLevel) []FuncMetaData {
-	var results []FuncMetaData
 	logLevel := logger.LevelNone
 	if len(logLevels) > 0 {
 		logLevel = logLevels[0]
 	}
+	functions, _ := parseRustFunctionsWithEnumsAndStats(code, packageName, includeFuncParams, enums, logLevel)
+	return functions
+}
+
+func parseRustFunctionsWithEnumsAndStats(code, packageName string, includeFuncParams bool, enums map[string]RustEnumMeta, logLevel logger.LogLevel) ([]FuncMetaData, rustEndpointScanStats) {
+	var results []FuncMetaData
+	var stats rustEndpointScanStats
 
 	// Pre-process code: remove line & block comments while ignoring inside strings
 	cleaned := removeComments(code)
@@ -1692,6 +1723,7 @@ func parseRustFunctionsWithEnums(code, packageName string, includeFuncParams boo
 		if fnName == "main" || fnName == "test" || strings.HasPrefix(fnName, "_") {
 			continue
 		}
+		stats.Found++
 
 		rawParams := strings.TrimSpace(m[2])
 		rawReturn := strings.TrimSpace(m[3])
@@ -1721,7 +1753,8 @@ func parseRustFunctionsWithEnums(code, packageName string, includeFuncParams boo
 		}
 		if hasUnsupported || (hasFunc && !includeFuncParams) {
 			if hasUnsupported {
-				logger.Warn(logLevel, "Rust public function %s::%s was not exposed because it has unsupported parameter type(s): %s. Consider using predictable bridge types such as strings, booleans, integers, or floats.", packageName, fnName, strings.Join(unsupportedArgs, ", "))
+				stats.SkippedUnsupported++
+				logger.Warn(logLevel, "Rust public function %s::%s was not exposed because it has unsupported parameter type(s): %s. If this is an internal helper, consider narrowing its visibility (for example, to pub(crate)). If it should be an action, add a public wrapper with bridge-supported parameters such as strings, booleans, integers, or floats.", packageName, fnName, strings.Join(unsupportedArgs, ", "))
 			}
 			continue
 		}
@@ -1753,9 +1786,10 @@ func parseRustFunctionsWithEnums(code, packageName string, includeFuncParams boo
 			Args:           args,
 			CallPrefix:     callPrefix,
 		})
+		stats.Exposed++
 	}
 
-	return results
+	return results, stats
 }
 
 // parseRustParameters parses parameter list e.g. "username: &str, age: u8, status: &str"
