@@ -56,6 +56,13 @@ func loadAndPrepareConfig(configPath, compileMode string) (configContext, error)
 	if err := json.Unmarshal(fileData, &ctx.root); err != nil {
 		return ctx, fmt.Errorf("failed to load configuration: %w", err)
 	}
+	for _, action := range ctx.root.Actions {
+		for _, field := range action.Fields {
+			if err := validateTableField(field); err != nil {
+				return ctx, fmt.Errorf("action %q field %q: %w", action.Label, field.Name, err)
+			}
+		}
+	}
 
 	// --- VALIDATE UNIQUE ACTION LABELS ---
 	seenLabels := make(map[string]bool)
@@ -237,6 +244,39 @@ func loadAndPrepareConfig(configPath, compileMode string) (configContext, error)
 	}
 
 	return ctx, nil
+}
+
+func validateTableField(field UIField) error {
+	if field.GetFieldType() != "TABLE" {
+		return nil
+	}
+	if len(field.TableSchema) == 0 {
+		return fmt.Errorf("TABLE requires a non-empty table_schema")
+	}
+	allBlank := true
+	anyBlank := false
+	seen := make(map[string]bool, len(field.TableSchema))
+	for i, column := range field.TableSchema {
+		name := strings.TrimSpace(column.ColumnName)
+		if name != "" {
+			allBlank = false
+			if seen[name] {
+				return fmt.Errorf("table_schema column_name %q is duplicated", name)
+			}
+			seen[name] = true
+		} else {
+			anyBlank = true
+		}
+		switch strings.ToLower(strings.TrimSpace(column.DataType)) {
+		case "string", "number", "date", "time", "boolean":
+		default:
+			return fmt.Errorf("table_schema column %d has unsupported data_type %q", i+1, column.DataType)
+		}
+	}
+	if !allBlank && anyBlank {
+		return fmt.Errorf("table_schema column names must either all be blank or all be non-blank")
+	}
+	return nil
 }
 
 // loadAdvancedTools scans the /advanced_tools/ directory and parses all tool JSONs.

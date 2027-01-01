@@ -106,9 +106,10 @@ void MainWindow::openSettingsEditor() {
             QString fMin = "";
             QString fMax = "";
             QString fDecimals = "";
+            QJsonObject fMeta;
 
             if (actionMeta.contains(fieldName)) {
-                QJsonObject fMeta = actionMeta[fieldName].toObject();
+                fMeta = actionMeta[fieldName].toObject();
                 fType = fMeta["type"].toString();
                 fOptions = fMeta["options"].toArray();
                 fMin = fMeta["minimum"].toString();
@@ -124,7 +125,15 @@ void MainWindow::openSettingsEditor() {
 
 			const QString comboPopupStyle = appComboPopupStyle();
 
-            if (fType == "CK") {
+            if (fType == "TABLE") {
+                TableFieldWidget *tableField = new TableFieldWidget(fMeta["table_schema"].toArray(),
+                    fMeta["insert"].toBool(true), fMeta["update"].toBool(true), fMeta["delete"].toBool(true),
+                    fMeta["max_height"].toInt(500));
+                QJsonDocument savedRows = QJsonDocument::fromJson(val.toUtf8());
+                if (savedRows.isArray()) tableField->loadRows(savedRows.array(), false);
+                editorWidget = tableField;
+            }
+            else if (fType == "CK") {
                 QCheckBox *ck = new QCheckBox();
                 ck->setChecked(val == "1");
                 ck->setFocusPolicy(Qt::StrongFocus);
@@ -343,7 +352,10 @@ void MainWindow::openSettingsEditor() {
                 if (!w) continue;
                 QString newVal;
 
-                if (w->property("isMCB").toBool()) {
+                if (w->property("isTABLE").toBool()) {
+                    QStringList errors;
+                    newVal = QString::fromUtf8(QJsonDocument(static_cast<TableFieldWidget*>(w)->rows(&errors)).toJson(QJsonDocument::Compact));
+                } else if (w->property("isMCB").toBool()) {
                     newVal = joinCsvValues(static_cast<CheckableListWidget*>(w)->checkedItems());
                 } else if (QCheckBox *ck = qobject_cast<QCheckBox*>(w)) {
                     newVal = ck->isChecked() ? "1" : "0";
@@ -372,7 +384,10 @@ void MainWindow::openSettingsEditor() {
                 if (m_uiFields.contains(mapKey)) {
                     QWidget *targetW = m_uiFields.value(mapKey, nullptr);
                     if (!targetW) continue;
-                    if (targetW->property("isMCB").toBool()) static_cast<CheckableListWidget*>(targetW)->setCheckedItems(parseCsvValues(newVal));
+                    if (targetW->property("isTABLE").toBool()) {
+                        QJsonDocument rowsDoc = QJsonDocument::fromJson(newVal.toUtf8());
+                        if (rowsDoc.isArray()) static_cast<TableFieldWidget*>(targetW)->loadRows(rowsDoc.array(), false);
+                    } else if (targetW->property("isMCB").toBool()) static_cast<CheckableListWidget*>(targetW)->setCheckedItems(parseCsvValues(newVal));
                     else if (QLineEdit *le = qobject_cast<QLineEdit*>(targetW)) le->setText(newVal);
                     else if (QComboBox *cb = qobject_cast<QComboBox*>(targetW)) cb->setCurrentText(newVal);
                     else if (QCheckBox *ck = qobject_cast<QCheckBox*>(targetW)) ck->setChecked(newVal == "1");

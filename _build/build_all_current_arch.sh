@@ -32,5 +32,5 @@ fi
 # format plus architecture for each target, so request all formats for this host.
 UI_TARGET_BUILDS=".pkg.tar.zst_${TARGET_ARCH},.deb_${TARGET_ARCH},.rpm_${TARGET_ARCH}"
 
-"$EXEC" compile_script_with_gui_config ../ 'GO' ../guify_my_script_config.json '' ../main.go ../guify_my_script 1 0 "INFO" 0 0 "$TARGET_ARCH"
+"$EXEC" compile_script_with_gui_config ../ 'GO' ../guify_my_script_config.json '' ../main.go ../guify_my_script 1 0 "INFO" 0 0 "$TARGET_ARCH" ''
 "$EXEC" generate_ui ../guify_my_script_config.json 'production' 'INFO' '0' "$UI_TARGET_BUILDS"

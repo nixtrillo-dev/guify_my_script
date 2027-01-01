@@ -20,6 +20,33 @@ func TestTemplateParse(t *testing.T) {
 	}
 }
 
+func TestFindRlibInDir_UnhashedCargoPathDependency(t *testing.T) {
+	tempDir := t.TempDir()
+	path := filepath.Join(tempDir, "libesde_music_engine.rlib")
+	if err := os.WriteFile(path, []byte("rlib"), 0644); err != nil {
+		t.Fatalf("write un-hashed rlib: %v", err)
+	}
+
+	if got := findRlibInDir(tempDir, "esde_music_engine"); got != path {
+		t.Fatalf("findRlibInDir() = %q, want %q", got, path)
+	}
+}
+
+func TestFindRlibInDir_HashedCargoArtifactStillPreferred(t *testing.T) {
+	tempDir := t.TempDir()
+	unhashedPath := filepath.Join(tempDir, "libesde_music_engine.rlib")
+	hashedPath := filepath.Join(tempDir, "libesde_music_engine-abc123.rlib")
+	for _, path := range []string{unhashedPath, hashedPath} {
+		if err := os.WriteFile(path, []byte("rlib"), 0644); err != nil {
+			t.Fatalf("write rlib %q: %v", path, err)
+		}
+	}
+
+	if got := findRlibInDir(tempDir, "esde_music_engine"); got != hashedPath {
+		t.Fatalf("findRlibInDir() = %q, want hashed artifact %q", got, hashedPath)
+	}
+}
+
 func TestParseRustFunctions_ExampleFile(t *testing.T) {
 	examplePath := "../examples/rust_test_script/core_utils/src/lib.rs"
 	content, err := os.ReadFile(examplePath)

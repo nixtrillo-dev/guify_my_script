@@ -46,10 +46,10 @@
         "description": "Guify My Script is a tool for wrapping a script or source project executable into a desktop application with a generated GUI.",
         "license": "MIT",
         "maintainer": "nixtrillo",
-        "release_number": "7",
+        "release_number": "8",
         "summary": "A GUI wrapper for scripts and CLI applications.",
         "support_email": "nixtrillo.dev@gmail.com",
-        "version": "2.5.0"
+        "version": "2.6.0"
     },
     "main_menu": {
         "info_label": null,
@@ -201,7 +201,8 @@
                         "Exclude Packages",
                         "Include Func Params",
                         "Compile?",
-                        "Target Builds"
+                        "Target Builds",
+                        "Extra APT Compile Dependencies"
                     ],
                     "field_type": "FD",
                     "advanced_menu": false,
@@ -261,7 +262,7 @@
                 {
                     "name": "Output JSON Path",
                     "parameter_position": 300,
-                    "refresh_fields_on_change": [],
+                    "refresh_fields_on_change": ["Extra APT Compile Dependencies"],
                     "field_type": "FS",
                     "advanced_menu": false,
                     "data_type": "string",
@@ -513,6 +514,34 @@
                         "path_to_default": null,
                         "path_to_enabled": null
                     }
+                },
+                {
+                    "name": "Extra APT Compile Dependencies",
+                    "parameter_position": 1300,
+                    "field_type": "TABLE",
+                    "data_type": "json",
+                    "default": [],
+                    "enabled": true,
+                    "advanced_menu": true,
+                    "tooltip": "Optional Debian packages used by Rust container builds. Enter packages in the column matching the target architecture.",
+                    "delete": true,
+                    "update": true,
+                    "insert": true,
+                    "max_height": 500,
+                    "table_schema": [
+                        { "column_name": "amd64", "data_type": "string", "nullable": true, "default": "" },
+                        { "column_name": "aarch64", "data_type": "string", "nullable": true, "default": "" }
+                    ],
+                    "json_endpoints": {
+                        "array_endpoint": [],
+                        "table_endpoint": ["get_rust_compile_dependencies_table_json", "{Output JSON Path}", "DATA"],
+                        "get_defaults_endpoint": [],
+                        "get_enabled_endpoint": [],
+                        "path_to_array": null,
+                        "path_to_default": null,
+                        "path_to_enabled": null
+                    },
+                    "refresh_fields_on_change": []
                 }
             ]
         },

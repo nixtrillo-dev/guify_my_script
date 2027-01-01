@@ -65,11 +65,22 @@ func configAssetPath(assetPath, configPath string) string {
 // JsonEndpoints maps to the new nested endpoint structure
 type JsonEndpoints struct {
 	ArrayEndpoint       *json.RawMessage `json:"array_endpoint"`
+	TableEndpoint       *json.RawMessage `json:"table_endpoint"`
 	PathToArray         *json.RawMessage `json:"path_to_array"`
 	GetDefaultsEndpoint *json.RawMessage `json:"get_defaults_endpoint"`
 	PathToDefault       *json.RawMessage `json:"path_to_default"`
 	GetEnabledEndpoint  *json.RawMessage `json:"get_enabled_endpoint"`
 	PathToEnabled       *json.RawMessage `json:"path_to_enabled"`
+}
+
+type TableColumn struct {
+	ColumnName    string `json:"column_name"`
+	DataType      string `json:"data_type"`
+	Nullable      bool   `json:"nullable"`
+	Default       any    `json:"default"`
+	Minimum       any    `json:"minimum,omitempty"`
+	Maximum       any    `json:"maximum,omitempty"`
+	DecimalPlaces any    `json:"decimal_places,omitempty"`
 }
 
 // UIField maps directly to your C++ application UI schema rules
@@ -93,6 +104,11 @@ type UIField struct {
 	MinHeight             int              `json:"min_height,omitempty"`
 	FileTypes             []string         `json:"file_types,omitempty"`
 	JsonEndpoints         JsonEndpoints    `json:"json_endpoints"`
+	TableSchema           []TableColumn    `json:"table_schema,omitempty"`
+	MaxHeight             int              `json:"max_height,omitempty"`
+	Delete                *bool            `json:"delete,omitempty"`
+	Update                *bool            `json:"update,omitempty"`
+	Insert                *bool            `json:"insert,omitempty"`
 	RefreshFieldsOnChange *json.RawMessage `json:"refresh_fields_on_change"`
 }
 
@@ -222,7 +238,7 @@ type RootGUIConfig struct {
 	Actions  []UIAction     `json:"actions"`
 }
 
-var uiFieldTypes = []string{"TXT", "STXT", "DIR", "FL", "MFL", "FS", "CB", "CK", "FD", "MCB", "LTXT", "TIME", "DATE", "NUM"}
+var uiFieldTypes = []string{"TXT", "STXT", "DIR", "FL", "MFL", "FS", "CB", "CK", "FD", "MCB", "LTXT", "TIME", "DATE", "NUM", "TABLE"}
 var exampleFieldNames = []string{
 	"Text Input Example",
 	"Secret Text Example",
@@ -238,6 +254,7 @@ var exampleFieldNames = []string{
 	"Time Picker Example",
 	"Date Picker Example",
 	"Number Input Example",
+	"Table Field Example",
 }
 
 func GenerateGUIConfigWithPrompt(inputPath, outputPath, binaryName, logLevel string, autoOpen bool) error {
@@ -594,6 +611,7 @@ func createField(displayName string, index int) UIField {
 			GetDefaultsEndpoint: emptyArrayJSON(),
 			PathToDefault:       nullJSON(),
 			GetEnabledEndpoint:  emptyArrayJSON(),
+			TableEndpoint:       emptyArrayJSON(),
 			PathToEnabled:       nullJSON(),
 		},
 		RefreshFieldsOnChange: emptyArrayJSON(),
@@ -630,6 +648,16 @@ func createField(displayName string, index int) UIField {
 		field.Default = "Initial Long Text Value"
 		field.AutoHeight = true
 		field.MinHeight = 240
+	case "TABLE":
+		field.DataType = "json"
+		field.MaxHeight = 500
+		field.Default = []string{}
+		field.TableSchema = []TableColumn{
+			{ColumnName: "column_1", DataType: "string", Nullable: true, Default: ""},
+			{ColumnName: "column_2", DataType: "number", Nullable: true, Default: ""},
+		}
+		field.Delete, field.Update, field.Insert = new(bool), new(bool), new(bool)
+		*field.Delete, *field.Update, *field.Insert = true, true, true
 	case "TIME":
 		field.Default = "12:00:00"
 		field.Minimum = nullJSON()

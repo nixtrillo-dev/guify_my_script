@@ -26,7 +26,7 @@ import (
 // =====================================================================
 
 //export GoCompileScriptWithGuiConfig
-func GoCompileScriptWithGuiConfig(inputPath *C.char, scriptType *C.char, outputJSON *C.char, excludePackages *C.char, outputBridge *C.char, binaryName *C.char, compile C.int, overwriteJson C.int, logLevel *C.char, includeFuncParams C.int, autoOpen C.int, targetBuilds *C.char) C.int {
+func GoCompileScriptWithGuiConfig(inputPath *C.char, scriptType *C.char, outputJSON *C.char, excludePackages *C.char, outputBridge *C.char, binaryName *C.char, compile C.int, overwriteJson C.int, logLevel *C.char, includeFuncParams C.int, autoOpen C.int, targetBuilds *C.char, dependencyTableJSON *C.char) C.int {
 
 	go_inputPath := C.GoString(inputPath)
 
@@ -52,7 +52,9 @@ func GoCompileScriptWithGuiConfig(inputPath *C.char, scriptType *C.char, outputJ
 
 	go_targetBuilds := C.GoString(targetBuilds)
 
-	err := CompileScriptWithGuiConfig(go_inputPath, go_scriptType, go_outputJSON, go_excludePackages, go_outputBridge, go_binaryName, go_compile, go_overwriteJson, go_logLevel, go_includeFuncParams, go_autoOpen, go_targetBuilds)
+	go_dependencyTableJSON := C.GoString(dependencyTableJSON)
+
+	err := CompileScriptWithGuiConfig(go_inputPath, go_scriptType, go_outputJSON, go_excludePackages, go_outputBridge, go_binaryName, go_compile, go_overwriteJson, go_logLevel, go_includeFuncParams, go_autoOpen, go_targetBuilds, go_dependencyTableJSON)
 	if err != nil {
 		fmt.Printf("Pipeline Error in CompileScriptWithGuiConfig: %v\n", err)
 		return 0
@@ -809,6 +811,52 @@ func GoInstallLocalPackage(pkgPath *C.char, updateFirst C.int, reinstallIfInstal
 	return 1
 }
 
+//export GoRustCompileDependenciesFromTable
+func GoRustCompileDependenciesFromTable(raw *C.char) C.int {
+
+	go_raw := C.GoString(raw)
+
+	_, err := rust_gen.RustCompileDependenciesFromTable(go_raw)
+	if err != nil {
+		fmt.Printf("Pipeline Error in RustCompileDependenciesFromTable: %v\n", err)
+		return 0
+	}
+
+	return 1
+}
+
+//export GoMergeRustCompileDependencies
+func GoMergeRustCompileDependencies(configPath *C.char, tableJSON *C.char) C.int {
+
+	go_configPath := C.GoString(configPath)
+
+	go_tableJSON := C.GoString(tableJSON)
+
+	err := rust_gen.MergeRustCompileDependencies(go_configPath, go_tableJSON)
+	if err != nil {
+		fmt.Printf("Pipeline Error in MergeRustCompileDependencies: %v\n", err)
+		return 0
+	}
+
+	return 1
+}
+
+//export GoGetRustCompileDependenciesTableJSON
+func GoGetRustCompileDependenciesTableJSON(configPath *C.char, logLevel *C.char) C.int {
+
+	go_configPath := C.GoString(configPath)
+
+	go_logLevel := C.GoString(logLevel)
+
+	_, err := rust_gen.GetRustCompileDependenciesTableJSON(go_configPath, go_logLevel)
+	if err != nil {
+		fmt.Printf("Pipeline Error in GetRustCompileDependenciesTableJSON: %v\n", err)
+		return 0
+	}
+
+	return 1
+}
+
 //export GoGetRustNonMainPackagesJSON
 func GoGetRustNonMainPackagesJSON(inputPath *C.char, logLevel *C.char, noUpdateMode C.int) C.int {
 
@@ -970,7 +1018,7 @@ func main() {
 
 	switch os.Args[1] {
 	case "compile_script_with_gui_config":
-		if len(os.Args) < 14 {
+		if len(os.Args) < 15 {
 			fmt.Println("Error: compile_script_with_gui_config requires parameters")
 			os.Exit(1)
 		}
@@ -1041,7 +1089,9 @@ func main() {
 
 		cli_targetBuilds := os.Args[13]
 
-		err := CompileScriptWithGuiConfig(cli_inputPath, cli_scriptType, cli_outputJSON, cli_excludePackages, cli_outputBridge, cli_binaryName, cli_compile, cli_overwriteJson, cli_logLevel, cli_includeFuncParams, cli_autoOpen, cli_targetBuilds)
+		cli_dependencyTableJSON := os.Args[14]
+
+		err := CompileScriptWithGuiConfig(cli_inputPath, cli_scriptType, cli_outputJSON, cli_excludePackages, cli_outputBridge, cli_binaryName, cli_compile, cli_overwriteJson, cli_logLevel, cli_includeFuncParams, cli_autoOpen, cli_targetBuilds, cli_dependencyTableJSON)
 		if err != nil {
 			fmt.Printf("Execution Failure: %v\n", err)
 			os.Exit(1)
@@ -1988,6 +2038,58 @@ func main() {
 		cli_logLevel := logger.LogLevel(cli_logLevel_raw)
 
 		err := package_installer.InstallLocalPackage(cli_pkgPath, cli_updateFirst, cli_reinstallIfInstalled, cli_logLevel)
+		if err != nil {
+			fmt.Printf("Execution Failure: %v\n", err)
+			os.Exit(1)
+		}
+
+	case "rust_compile_dependencies_from_table":
+		if len(os.Args) < 3 {
+			fmt.Println("Error: rust_compile_dependencies_from_table requires parameters")
+			os.Exit(1)
+		}
+
+		// Parse string command line metrics safely to real types
+
+		cli_raw := os.Args[2]
+
+		_, err := rust_gen.RustCompileDependenciesFromTable(cli_raw)
+		if err != nil {
+			fmt.Printf("Execution Failure: %v\n", err)
+			os.Exit(1)
+		}
+
+	case "merge_rust_compile_dependencies":
+		if len(os.Args) < 4 {
+			fmt.Println("Error: merge_rust_compile_dependencies requires parameters")
+			os.Exit(1)
+		}
+
+		// Parse string command line metrics safely to real types
+
+		cli_configPath := os.Args[2]
+
+		cli_tableJSON := os.Args[3]
+
+		err := rust_gen.MergeRustCompileDependencies(cli_configPath, cli_tableJSON)
+		if err != nil {
+			fmt.Printf("Execution Failure: %v\n", err)
+			os.Exit(1)
+		}
+
+	case "get_rust_compile_dependencies_table_json":
+		if len(os.Args) < 4 {
+			fmt.Println("Error: get_rust_compile_dependencies_table_json requires parameters")
+			os.Exit(1)
+		}
+
+		// Parse string command line metrics safely to real types
+
+		cli_configPath := os.Args[2]
+
+		cli_logLevel := os.Args[3]
+
+		_, err := rust_gen.GetRustCompileDependenciesTableJSON(cli_configPath, cli_logLevel)
 		if err != nil {
 			fmt.Printf("Execution Failure: %v\n", err)
 			os.Exit(1)

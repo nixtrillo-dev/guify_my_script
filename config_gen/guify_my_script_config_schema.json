@@ -71,6 +71,29 @@
     "deploy": {
       "$ref": "#/$defs/deployConfig"
     },
+    "compile": {
+      "type": "object",
+      "description": "Compile-time dependencies used by Debian Rust containers.",
+      "properties": {
+        "dependencies": {
+          "type": "object",
+          "properties": {
+            "apt": {
+              "type": "object",
+              "properties": {
+                "amd64": { "type": "array", "items": { "type": "string" } },
+                "aarch64": { "type": "array", "items": { "type": "string" } }
+              },
+              "additionalProperties": false
+            }
+          },
+          "required": ["apt"],
+          "additionalProperties": false
+        }
+      },
+      "required": ["dependencies"],
+      "additionalProperties": false
+    },
     "actions": {
       "type": "array",
       "items": {
@@ -1154,6 +1177,15 @@
           "then": {
             "required": ["auto_height", "min_height"]
           }
+        },
+        {
+          "if": {
+            "anyOf": [
+              { "required": ["field_type"], "properties": { "field_type": { "const": "TABLE" } } },
+              { "required": ["type"], "properties": { "type": { "const": "TABLE" } } }
+            ]
+          },
+          "then": { "required": ["table_schema"] }
         }
       ],
       "properties": {
@@ -1176,9 +1208,9 @@
         },
         "field_type": {
           "type": "string",
-          "description": "UI field widget type. Accepted values: TXT (Single-line text input), STXT (Secret/password text input), DIR (Directory picker), FL (Single file picker), MFL (Multi-file picker), FS (Save file picker), CB (Combo box / dropdown), CK (Checkbox boolean toggle), FD (File or directory hybrid picker), MCB (Multi-select combo box), LTXT (Multi-line text area), TIME (Time picker), DATE (Date picker), NUM (Numeric input).",
+          "description": "UI field widget type. Accepted values include TABLE (editable typed table).",
           "enum": [
-            "TXT", "STXT", "DIR", "FL", "MFL", "FS", "CB", "CK", "FD", "MCB", "LTXT", "TIME", "DATE", "NUM"
+            "TXT", "STXT", "DIR", "FL", "MFL", "FS", "CB", "CK", "FD", "MCB", "LTXT", "TIME", "DATE", "NUM", "TABLE"
           ],
           "enumDescriptions": [
             "TXT: Single-line text input field",
@@ -1194,14 +1226,15 @@
             "LTXT: Multi-line text area",
             "TIME: Time picker (HH:MM:SS)",
             "DATE: Date picker (YYYY-MM-DD)",
-            "NUM: Numeric input with decimal precision"
+            "NUM: Numeric input with decimal precision",
+            "TABLE: Editable typed table with JSON row serialization"
           ]
         },
         "type": {
           "type": "string",
           "description": "Deprecated alias for field_type. Do not define both type and field_type on the same field.",
           "enum": [
-            "TXT", "STXT", "DIR", "FL", "MFL", "FS", "CB", "CK", "FD", "MCB", "LTXT", "TIME", "DATE", "NUM"
+            "TXT", "STXT", "DIR", "FL", "MFL", "FS", "CB", "CK", "FD", "MCB", "LTXT", "TIME", "DATE", "NUM", "TABLE"
           ],
           "enumDescriptions": [
             "TXT: Single-line text input field",
@@ -1217,7 +1250,8 @@
             "LTXT: Multi-line text area",
             "TIME: Time picker (HH:MM:SS)",
             "DATE: Date picker (YYYY-MM-DD)",
-            "NUM: Numeric input with decimal precision"
+            "NUM: Numeric input with decimal precision",
+            "TABLE: Editable typed table with JSON row serialization"
           ]
         },
         "data_type": {
@@ -1289,12 +1323,40 @@
           "default": 240,
           "description": "For LTXT (long text) fields only. Minimum height in pixels when auto_height is enabled, or fixed height when auto_height is disabled."
         },
+        "max_height": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 500,
+          "description": "For TABLE fields, maximum total table height in pixels. The table grows to fit its rows until it reaches this height, then its rows scroll vertically."
+        },
         "file_types": {
           "type": "array",
           "items": { "type": "string" },
           "default": ["txt"],
           "description": "File extensions filter for file picker fields (FL, MFL, FS, FD). Array of extension strings without dots (e.g., ['txt', 'png', 'jpg'])."
         },
+        "table_schema": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": ["column_name", "data_type", "nullable", "default"],
+            "properties": {
+              "column_name": { "type": "string" },
+              "data_type": { "enum": ["string", "number", "date", "time", "boolean"] },
+              "nullable": { "type": "boolean" },
+              "default": {},
+              "minimum": { "type": ["string", "number", "null"] },
+              "maximum": { "type": ["string", "number", "null"] },
+              "decimal_places": { "type": ["string", "integer", "null"], "pattern": "^\\d+$" }
+            },
+            "additionalProperties": false
+          },
+          "description": "Required for TABLE fields. Column names must either all be blank or all be non-blank and unique."
+        },
+        "delete": { "type": "boolean", "default": true, "description": "Whether TABLE rows can be deleted." },
+        "update": { "type": "boolean", "default": true, "description": "Whether rows loaded from table_endpoint can be edited." },
+        "insert": { "type": "boolean", "default": true, "description": "Whether TABLE rows can be inserted." },
         "json_endpoints": {
           "$ref": "#/$defs/jsonEndpoints",
           "description": "JSON endpoint configuration for dynamic field data. Allows this field to fetch its options, defaults, and enabled state from external or script-provided JSON data."
@@ -1315,6 +1377,11 @@
           "type": ["array", "null"],
           "default": [],
           "description": "Gets an array of options for CB or MCB fields. The returned array replaces the static 'options' property. 1st value in the array indicates the function name to call. 2nd parameter onwards are input parameters to be passed to the function."
+        },
+        "table_endpoint": {
+          "type": ["array", "null"],
+          "default": [],
+          "description": "Returns TABLE rows as JSON. Accepts arrays of row arrays or row objects keyed by table_schema column_name; omitted cells are nullable empty values. A {rows:[...]} wrapper is also accepted."
         },
         "path_to_array": {
           "type": ["string", "null"],

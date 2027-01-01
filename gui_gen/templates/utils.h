@@ -268,9 +268,37 @@ static QString createCommandOutputLogPath() {
 
 static QStringList parseCsvValues(const QString& rawVal);
 
+static QString jsonValueToPythonLiteral(const QJsonValue &value) {
+    if (value.isNull() || value.isUndefined()) return "None";
+    if (value.isBool()) return value.toBool() ? "True" : "False";
+    if (value.isDouble()) return QString::number(value.toDouble(), 'g', 15);
+    if (value.isString()) return escapePythonString(value.toString());
+    if (value.isArray()) {
+        QStringList values;
+        for (const QJsonValue &item : value.toArray()) values.append(jsonValueToPythonLiteral(item));
+        return "[" + values.join(", ") + "]";
+    }
+    if (value.isObject()) {
+        QStringList values;
+        const QJsonObject object = value.toObject();
+        for (auto it = object.begin(); it != object.end(); ++it)
+            values.append(escapePythonString(it.key()) + ": " + jsonValueToPythonLiteral(it.value()));
+        return "{" + values.join(", ") + "}";
+    }
+    return "None";
+}
+
 static QString formatPythonArg(const QString& rawVal, const QString& dataType) {
     QString dt = dataType.toLower().trimmed();
-    if (dt == "enum") {
+    if (dt == "json") {
+        QJsonParseError parseError;
+        QJsonDocument doc = QJsonDocument::fromJson(rawVal.toUtf8(), &parseError);
+        if (parseError.error == QJsonParseError::NoError) {
+            if (doc.isArray()) return jsonValueToPythonLiteral(doc.array());
+            if (doc.isObject()) return jsonValueToPythonLiteral(doc.object());
+        }
+        return "None";
+    } else if (dt == "enum") {
         if (rawVal.trimmed().startsWith("[") && rawVal.trimmed().endsWith("]")) return rawVal.trimmed();
         QStringList parts = parseCsvValues(rawVal);
         if (parts.size() > 1) return "[" + parts.join(", ") + "]";
@@ -400,7 +428,11 @@ static QString jsonEscapeString(const QString& str) {
 
 static QString formatJsonArg(const QString& rawVal, const QString& dataType) {
     QString dt = dataType.toLower().trimmed();
-    if (dt == "enum") {
+    if (dt == "json") {
+        QJsonParseError parseError;
+        QJsonDocument::fromJson(rawVal.toUtf8(), &parseError);
+        return parseError.error == QJsonParseError::NoError ? rawVal.trimmed() : "null";
+    } else if (dt == "enum") {
         if (rawVal.trimmed().startsWith("[") && rawVal.trimmed().endsWith("]")) return rawVal.trimmed();
         QStringList parts = parseCsvValues(rawVal);
         if (parts.size() > 1) return "[" + parts.join(",") + "]";

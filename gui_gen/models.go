@@ -61,11 +61,22 @@ func NormalizeExecutionModeLonghand(mode string) string {
 
 type JsonEndpoints struct {
 	ArrayEndpoint       []string `json:"array_endpoint,omitempty"`
+	TableEndpoint       []string `json:"table_endpoint,omitempty"`
 	PathToArray         string   `json:"path_to_array,omitempty"`
 	GetDefaultsEndpoint []string `json:"get_defaults_endpoint,omitempty"`
 	PathToDefault       string   `json:"path_to_default,omitempty"`
 	GetEnabledEndpoint  []string `json:"get_enabled_endpoint,omitempty"`
 	PathToEnabled       string   `json:"path_to_enabled,omitempty"`
+}
+
+type TableColumn struct {
+	ColumnName    string `json:"column_name"`
+	DataType      string `json:"data_type"`
+	Nullable      bool   `json:"nullable"`
+	Default       any    `json:"default"`
+	Minimum       any    `json:"minimum,omitempty"`
+	Maximum       any    `json:"maximum,omitempty"`
+	DecimalPlaces any    `json:"decimal_places,omitempty"`
 }
 
 type UIField struct {
@@ -87,6 +98,11 @@ type UIField struct {
 	MinHeight             int           `json:"min_height,omitempty"`
 	FileTypes             []string      `json:"file_types,omitempty"`
 	JsonEndpoints         JsonEndpoints `json:"json_endpoints,omitempty"`
+	TableSchema           []TableColumn `json:"table_schema,omitempty"`
+	MaxHeight             int           `json:"max_height,omitempty"`
+	Delete                *bool         `json:"delete,omitempty"`
+	Update                *bool         `json:"update,omitempty"`
+	Insert                *bool         `json:"insert,omitempty"`
 	RefreshFieldsOnChange []string      `json:"refresh_fields_on_change,omitempty"`
 }
 

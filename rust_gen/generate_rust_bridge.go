@@ -7,6 +7,7 @@ package rust_gen
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/csv"
 	"encoding/json"
 	"fmt"
@@ -721,11 +722,17 @@ func GenerateRustBridge(inputPath, outputPath, excludePackages string, logLevelS
 
 // CompileRust compiles the runnable Rust binary and C++ shared library for the specified Rust project folder.
 func CompileRust(targetDir, absBridge, binaryName string, logLevelStr string, targetBuilds ...string) error {
-	lvl := logger.ParseLogLevel(logLevelStr)
 	buildSelection := ""
 	if len(targetBuilds) > 0 {
 		buildSelection = targetBuilds[0]
 	}
+	return CompileRustWithDependencies(targetDir, absBridge, binaryName, logLevelStr, buildSelection, nil)
+}
+
+// CompileRustWithDependencies also installs user-selected Debian package names
+// in Rust container builds. Keys are amd64 and aarch64.
+func CompileRustWithDependencies(targetDir, absBridge, binaryName, logLevelStr, buildSelection string, aptDependencies map[string][]string) error {
+	lvl := logger.ParseLogLevel(logLevelStr)
 	architectures, err := internal_utils.ParseBuildArchitectures(buildSelection)
 	if err != nil {
 		return err
@@ -799,6 +806,10 @@ func CompileRust(targetDir, absBridge, binaryName string, logLevelStr string, ta
 	}
 
 	logger.Info(lvl, "Compiling Rust package in %s (binary: %s)...", buildDir, binaryName)
+	if err := ensureRustCompilerCache(buildDir, lvl); err != nil {
+		return fmt.Errorf("prepare Rust build cache: %w", err)
+	}
+	var artifactFailures []string
 
 	// Build the host architecture only when it was requested.
 	nativeSuffix := linuxArchSuffix(runtime.GOARCH)
@@ -859,43 +870,12 @@ func CompileRust(targetDir, absBridge, binaryName string, logLevelStr string, ta
 			}
 			logger.Info(lvl, "  • Built %s C++ shared library: %s", nativeSuffix, destLibNative)
 		} else if absBridge != "" {
-			// Compile absBridge with rustc as cdylib.
-			depsDir := filepath.Join(targetReleaseDir, "deps")
-
-			var rustcArgs []string
-			rustcArgs = append(rustcArgs, "--edition", "2021", "--crate-type", "cdylib", absBridge, "-o", destLibNative)
-
-			for _, cDir := range allLibCrateDirs {
-				cName := getCrateName(cDir)
-				if cName == "" {
-					cName = filepath.Base(cDir)
-				}
-				cNameSafe := strings.ReplaceAll(cName, "-", "_")
-
-				rlibPath := findRlibInDir(depsDir, cNameSafe)
-				if rlibPath == "" {
-					libDepsDir := filepath.Join(cDir, "target", "release", "deps")
-					rlibPath = findRlibInDir(libDepsDir, cNameSafe)
-					if rlibPath != "" {
-						rustcArgs = append(rustcArgs, "-L", libDepsDir)
-					}
-				}
-				if rlibPath != "" {
-					rustcArgs = append(rustcArgs, "-L", depsDir, "--extern", fmt.Sprintf("%s=%s", cName, rlibPath))
-				}
-			}
-
-			cmdLib := rustCommand("rustc", rustcArgs...)
-			cmdLib.Dir = buildDir
-			var errLib strings.Builder
-			cmdLib.Stdout = os.Stdout
-			cmdLib.Stderr = &errLib
-
-			if err := cmdLib.Run(); err != nil {
-				logger.Error(lvl, "rustc cdylib compile failed: %s", errLib.String())
+			if err := buildRustBridgeLibrary(buildDir, absBridge, allLibCrateDirs, "", "", destLibNative); err != nil {
+				logger.Error(lvl, "%s Cargo-managed cdylib compile failed: %v", nativeSuffix, err)
+				artifactFailures = append(artifactFailures, fmt.Sprintf("%s shared library: %v", nativeSuffix, err))
 			} else {
 				_ = os.Chmod(destLibNative, 0755)
-				logger.Info(lvl, "  • Built %s C++ shared library: %s", nativeSuffix, destLibNative)
+				logger.Info(lvl, "  • Built %s C++ shared library with Cargo: %s", nativeSuffix, destLibNative)
 			}
 		}
 	} else {
@@ -1005,13 +985,18 @@ func CompileRust(targetDir, absBridge, binaryName string, logLevelStr string, ta
 					destLibLinuxCross := fmt.Sprintf("%s_%s.so", binaryName, crossSuffix)
 					if errLibCross := buildRustBridgeLibrary(buildDir, absBridge, allLibCrateDirs, crossTarget, crossLinker, destLibLinuxCross); errLibCross != nil {
 						logger.Error(lvl, "%s cdylib compile failed: %v", crossSuffix, errLibCross)
+						artifactFailures = append(artifactFailures, fmt.Sprintf("%s shared library: %v", crossSuffix, errLibCross))
 					} else {
 						logger.Info(lvl, "  • Built %s C++ shared library: %s", crossSuffix, destLibLinuxCross)
 					}
 				}
 			} else {
 				logger.Warn(lvl, "\n%s native Rust cross-build failed using linker %s; retrying in a Debian Bookworm container: %s", crossSuffix, crossLinker, errCross.String())
-				if containerErr := buildRustCrossContainer(buildDir, absBridge, allLibCrateDirs, crossTarget, lvl); containerErr != nil {
+				archKey := "amd64"
+				if strings.HasPrefix(crossTarget, "aarch64-") {
+					archKey = "aarch64"
+				}
+				if containerErr := buildRustCrossContainer(buildDir, absBridge, allLibCrateDirs, crossTarget, aptDependencies[archKey], lvl); containerErr != nil {
 					return fmt.Errorf("%s Rust cross-build failed natively (%v) and in the Debian container (%w)", crossSuffix, nativeCrossErr, containerErr)
 				}
 
@@ -1044,7 +1029,7 @@ func CompileRust(targetDir, absBridge, binaryName string, logLevelStr string, ta
 		logger.Info(lvl, "Skipping unrequested architecture: android_aarch64")
 	} else if runtime.GOARCH == "arm64" {
 		logger.Info(lvl, "\nBuilding android_aarch64 Rust binary in an ARM64 Debian Bookworm container...")
-		if err := buildAndroidRustContainer(buildDir, crateName, binaryName, lvl); err != nil {
+		if err := buildAndroidRustContainer(buildDir, crateName, binaryName, aptDependencies["aarch64"], lvl); err != nil {
 			return fmt.Errorf("Android Rust build failed in ARM64 Debian container: %w", err)
 		}
 	} else {
@@ -1063,14 +1048,31 @@ func CompileRust(targetDir, absBridge, binaryName string, logLevelStr string, ta
 
 			if linker != "" || hasCargoNdk {
 				logger.Info(lvl, "\nBuilding for architecture: android_aarch64...")
+				cxx := androidCXXForLinker(linker)
+				rustLinker := linker
+				if linker != "" {
+					var linkerErr error
+					rustLinker, linkerErr = androidLinkerWithCXXRuntime(buildDir, linker)
+					if linkerErr != nil {
+						return fmt.Errorf("prepare Android linker: %w", linkerErr)
+					}
+				}
 				var cmdAndroid *exec.Cmd
 				if hasCargoNdk && linker == "" {
 					cmdAndroid = rustCommand("cargo", "ndk", "-t", "aarch64-linux-android", "build", "--release")
 				} else {
 					cmdAndroid = rustCommand("cargo", "build", "--release", "--target", "aarch64-linux-android")
-					cmdAndroid.Env = append(os.Environ(), "CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="+linker)
 				}
 				cmdAndroid.Dir = buildDir
+				if linker != "" {
+					cmdAndroid.Env = replaceEnv(cmdAndroid.Env, "CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER", rustLinker)
+					cmdAndroid.Env = replaceEnv(cmdAndroid.Env, "CC_aarch64-linux-android", linker)
+					cmdAndroid.Env = replaceEnv(cmdAndroid.Env, "CC_aarch64_linux_android", linker)
+				}
+				if cxx != "" {
+					cmdAndroid.Env = replaceEnv(cmdAndroid.Env, "CXX_aarch64-linux-android", cxx)
+					cmdAndroid.Env = replaceEnv(cmdAndroid.Env, "CXX_aarch64_linux_android", cxx)
+				}
 				var errAndroid strings.Builder
 				cmdAndroid.Stdout = os.Stdout
 				cmdAndroid.Stderr = &errAndroid
@@ -1082,9 +1084,12 @@ func CompileRust(targetDir, absBridge, binaryName string, logLevelStr string, ta
 					if err := copyExecutable(androidCandidate, cliBinAndroidAArch64); err == nil {
 						_ = os.Chmod(cliBinAndroidAArch64, 0755)
 						logger.Info(lvl, "  • Built Android AArch64 executable: %s", cliBinAndroidAArch64)
+					} else if hasBinaryTarget(buildDir) {
+						artifactFailures = append(artifactFailures, fmt.Sprintf("android_aarch64 executable: copy failed: %v", err))
 					}
 				} else {
 					logger.Error(lvl, "cargo android_aarch64 build failed: %s", errAndroid.String())
+					artifactFailures = append(artifactFailures, fmt.Sprintf("android_aarch64 executable: %v\n%s", err, errAndroid.String()))
 				}
 			} else {
 				logger.Warn(lvl, "\nSkipping android_aarch64 build for Rust: Android NDK linker (aarch64-linux-android*-clang) not found. Set ANDROID_NDK_HOME, CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER, or run 'cargo install cargo-ndk' to compile Android Termux binaries.")
@@ -1094,8 +1099,86 @@ func CompileRust(targetDir, absBridge, binaryName string, logLevelStr string, ta
 		}
 	}
 
+	if len(artifactFailures) != 0 {
+		return fmt.Errorf("Rust compilation completed with requested deliverable failures:\n- %s", strings.Join(artifactFailures, "\n- "))
+	}
 	logger.Info(lvl, "Successfully compiled Rust deliverables in %s.", buildDir)
 	return nil
+}
+
+// ensureRustCompilerCache clears Cargo artifacts when the active rustc
+// fingerprint changes. rustc's crate metadata is compiler-version-specific,
+// and the bridge cdylib path consumes Cargo's .rlib files directly.
+func ensureRustCompilerCache(projectDir string, logLevel logger.LogLevel) error {
+	versionCmd := rustCommand("rustc", "-Vv")
+	versionCmd.Dir = projectDir
+	versionOutput, err := versionCmd.Output()
+	if err != nil {
+		return fmt.Errorf("read active rustc version: %w", err)
+	}
+	version := strings.TrimSpace(string(versionOutput))
+	targetDir := filepath.Join(projectDir, "target")
+	markerPath := filepath.Join(targetDir, ".guify_rustc_toolchain_version")
+	previous, readErr := os.ReadFile(markerPath)
+	if readErr == nil && strings.TrimSpace(string(previous)) == version {
+		return nil
+	}
+	if readErr != nil && !os.IsNotExist(readErr) {
+		return fmt.Errorf("read Rust toolchain cache marker: %w", readErr)
+	}
+
+	if _, statErr := os.Stat(targetDir); statErr == nil {
+		logger.Info(logLevel, "Rust compiler changed or has no cache record; rebuilding Cargo artifacts for the active toolchain.")
+		cleanCmd := rustCommand("cargo", "clean")
+		cleanCmd.Dir = projectDir
+		var cleanOutput strings.Builder
+		cleanCmd.Stdout = &cleanOutput
+		cleanCmd.Stderr = &cleanOutput
+		if err := cleanCmd.Run(); err != nil {
+			return fmt.Errorf("clean artifacts built by a different or unknown Rust compiler: %w: %s", err, cleanOutput.String())
+		}
+	} else if !os.IsNotExist(statErr) {
+		return fmt.Errorf("inspect Rust target directory: %w", statErr)
+	}
+	if err := os.MkdirAll(targetDir, 0o755); err != nil {
+		return fmt.Errorf("create Rust target directory: %w", err)
+	}
+	if err := os.WriteFile(markerPath, []byte(version+"\n"), 0o644); err != nil {
+		return fmt.Errorf("record active Rust compiler version: %w", err)
+	}
+	return nil
+}
+
+func androidCXXForLinker(linker string) string {
+	if linker == "" {
+		return ""
+	}
+	if strings.HasSuffix(linker, "clang") {
+		candidate := linker + "++"
+		if _, err := os.Stat(candidate); err == nil {
+			return candidate
+		}
+	}
+	if path, err := exec.LookPath("aarch64-linux-android-clang++"); err == nil {
+		return path
+	}
+	return ""
+}
+
+func androidLinkerWithCXXRuntime(projectDir, linker string) (string, error) {
+	wrapper := filepath.Join(projectDir, "target", "guify-android-linker")
+	if err := os.MkdirAll(filepath.Dir(wrapper), 0o755); err != nil {
+		return "", fmt.Errorf("create Android linker wrapper directory: %w", err)
+	}
+	quotedLinker := "'" + strings.ReplaceAll(linker, "'", "'\\''") + "'"
+	contents := "#!/bin/sh\nexec " + quotedLinker + " \"$@\" -lc++abi\n"
+	if err := os.WriteFile(wrapper, []byte(contents), 0o755); err != nil {
+		return "", fmt.Errorf("write Android linker wrapper: %w", err)
+	}
+	if err := os.Chmod(wrapper, 0o755); err != nil {
+		return "", fmt.Errorf("make Android linker wrapper executable: %w", err)
+	}
+	return wrapper, nil
 }
 
 // findAndroidAArch64Linker attempts to locate a suitable linker for aarch64-linux-android.
@@ -1239,21 +1322,36 @@ func resolveRustProjectDir(path string) (string, error) {
 	return candidate, nil
 }
 
-// findRlibInDir globs dir for lib<name>-<hash>.rlib and returns the newest match.
-// Cargo always appends a hash to rlib filenames so a fixed-name stat will never find them.
+// findRlibInDir returns the newest Cargo rlib named for a crate anywhere under
+// dir. Cargo may place path-dependency artifacts in release/deps or in nested
+// release/build/<crate>/<fingerprint>/out directories.
 func findRlibInDir(dir, name string) string {
-	matches, _ := filepath.Glob(filepath.Join(dir, fmt.Sprintf("lib%s-*.rlib", name)))
 	var best string
 	var bestTime int64
-	for _, m := range matches {
-		if fi, err := os.Stat(m); err == nil {
-			if fi.ModTime().UnixNano() > bestTime {
-				bestTime = fi.ModTime().UnixNano()
-				best = m
-			}
-		}
+	if dir == "" {
+		return ""
 	}
-	return best
+	_ = filepath.WalkDir(dir, func(path string, entry os.DirEntry, walkErr error) error {
+		if walkErr != nil || entry.IsDir() {
+			return nil
+		}
+		base := entry.Name()
+		if base != fmt.Sprintf("lib%s.rlib", name) && !strings.HasPrefix(base, "lib"+name+"-") {
+			return nil
+		}
+		if !strings.HasSuffix(base, ".rlib") {
+			return nil
+		}
+		if info, err := entry.Info(); err == nil && info.ModTime().UnixNano() > bestTime {
+			bestTime = info.ModTime().UnixNano()
+			best = path
+		}
+		return nil
+	})
+	if best != "" {
+		return best
+	}
+	return ""
 }
 
 // ensureRootCargo creates a Cargo.toml at rootDir if one does not already exist.
@@ -2118,7 +2216,7 @@ func rustCommand(name string, args ...string) *exec.Cmd {
 // buildRustCrossContainer retries a failed native Cargo cross-build inside a
 // Debian Bookworm container matching the host CPU. Debian provides the target
 // sysroot, keeping host-distribution paths out of the user's Cargo config.
-func buildRustCrossContainer(projectDir, bridgePath string, crateDirs []string, target string, logLevel logger.LogLevel) error {
+func buildRustCrossContainer(projectDir, bridgePath string, crateDirs []string, target string, extraPackages []string, logLevel logger.LogLevel) error {
 	engine := "docker"
 	if _, err := exec.LookPath(engine); err != nil {
 		if _, err := exec.LookPath("podman"); err != nil {
@@ -2138,20 +2236,32 @@ func buildRustCrossContainer(projectDir, bridgePath string, crateDirs []string, 
 	default:
 		return fmt.Errorf("unsupported Rust cross-build host/target combination: %s -> %s", hostArch, target)
 	}
-	// Version the tag so existing images without the host compiler are rebuilt.
-	tag := "guify-rust-bookworm-v2-" + hostArch + "-" + strings.ReplaceAll(target, "-", "_")
+	targetArch := "amd64"
+	if strings.HasPrefix(target, "aarch64-") {
+		targetArch = "arm64"
+	}
+	dockerfile, err := rustDockerfileWithPackages(dockerfile, targetArch, extraPackages)
+	if err != nil {
+		return err
+	}
+	// The content hash invalidates the builder when the project dependency list changes.
+	tag := rustImageTag("guify-rust-bookworm-v4-"+hostArch+"-"+strings.ReplaceAll(target, "-", "_"), dockerfile)
 	if err := ensureRustCrossBuilderImage(engine, tag, platform, dockerfile, logLevel); err != nil {
 		return err
 	}
-	pruneRustCrossBuilderImages(engine, tag, logLevel)
 
-	projectDir, err := filepath.Abs(projectDir)
+	projectDir, err = filepath.Abs(projectDir)
 	if err != nil {
 		return fmt.Errorf("resolve project directory: %w", err)
 	}
 	uid, gid := os.Getuid(), os.Getgid()
 	triple := strings.ToUpper(strings.ReplaceAll(target, "-", "_"))
 	linker := linuxCrossLinker(map[bool]string{true: "arm64", false: "amd64"}[strings.HasPrefix(target, "aarch64-")])
+	pkgConfigTriplet := "x86_64-linux-gnu"
+	if strings.HasPrefix(target, "aarch64-") {
+		pkgConfigTriplet = "aarch64-linux-gnu"
+	}
+	pkgConfigDirs := "/usr/lib/" + pkgConfigTriplet + "/pkgconfig:/usr/share/pkgconfig"
 	baseArgs := []string{"run", "--rm", "--platform", platform, "--user", fmt.Sprintf("%d:%d", uid, gid)}
 	if engine == "podman" {
 		baseArgs = append(baseArgs, "--userns=keep-id")
@@ -2160,12 +2270,17 @@ func buildRustCrossContainer(projectDir, bridgePath string, crateDirs []string, 
 		"-e", "CARGO_HOME=/workspace/target/guify-cargo-home",
 		"-e", "CARGO_TARGET_DIR=/workspace/target",
 		"-e", "CARGO_TARGET_"+triple+"_LINKER="+linker,
+		"-e", "PKG_CONFIG_ALLOW_CROSS=1",
+		"-e", "PKG_CONFIG_SYSROOT_DIR=/",
+		"-e", "PKG_CONFIG_PATH="+pkgConfigDirs,
+		"-e", "PKG_CONFIG_LIBDIR="+pkgConfigDirs,
 		"-e", "CARGO_TARGET_"+triple+"_RUSTFLAGS=", tag)
 	if err := runRustContainer(engine, baseArgs, "cargo", "build", "--release", "--target", target); err != nil {
 		return fmt.Errorf("container Cargo build failed: %w", err)
 	}
 
 	if bridgePath == "" {
+		pruneRustCrossBuilderImages(engine, tag, logLevel)
 		return nil
 	}
 	bridgeDir, err := os.MkdirTemp("", "guify-rust-bridge-")
@@ -2222,7 +2337,11 @@ func buildRustCrossContainer(projectDir, bridgePath string, crateDirs []string, 
 	}
 	bridgeArgs := append([]string(nil), baseArgs[:len(baseArgs)-1]...)
 	bridgeArgs = append(bridgeArgs, "-v", bridgeDir+":/bridge:Z", tag)
-	return runRustContainer(engine, bridgeArgs, "cargo", "build", "--release", "--lib", "--target", target, "--manifest-path", "/bridge/Cargo.toml")
+	if err := runRustContainer(engine, bridgeArgs, "cargo", "build", "--release", "--lib", "--target", target, "--manifest-path", "/bridge/Cargo.toml"); err != nil {
+		return err
+	}
+	pruneRustCrossBuilderImages(engine, tag, logLevel)
+	return nil
 }
 
 const rustArm64CrossDockerfile = `FROM debian:bookworm-slim
@@ -2245,6 +2364,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends build-essential
 ENV ANDROID_NDK_HOME=/opt/android-ndk
 RUN curl -fsSL https://dl.google.com/android/repository/android-ndk-r26b-linux.zip -o /tmp/android-ndk.zip && unzip -q /tmp/android-ndk.zip -d /opt && mv /opt/android-ndk-r26b /opt/android-ndk && rm /tmp/android-ndk.zip
 RUN printf '%s\n' '#!/bin/sh' 'NDK_LLVM=/opt/android-ndk/toolchains/llvm/prebuilt/linux-x86_64' 'exec clang --target=aarch64-linux-android26 --sysroot="$NDK_LLVM/sysroot" -resource-dir="$NDK_LLVM/lib/clang/17" --rtlib=compiler-rt -L"$NDK_LLVM/lib/clang/17/lib/linux/aarch64" -fuse-ld=lld "$@"' > /usr/local/bin/aarch64-linux-android-clang && chmod 0755 /usr/local/bin/aarch64-linux-android-clang
+RUN printf '%s\n' '#!/bin/sh' 'NDK_LLVM=/opt/android-ndk/toolchains/llvm/prebuilt/linux-x86_64' 'exec clang++ --target=aarch64-linux-android26 --sysroot="$NDK_LLVM/sysroot" -resource-dir="$NDK_LLVM/lib/clang/17" --rtlib=compiler-rt -L"$NDK_LLVM/lib/clang/17/lib/linux/aarch64" -fuse-ld=lld "$@"' > /usr/local/bin/aarch64-linux-android-clang++ && chmod 0755 /usr/local/bin/aarch64-linux-android-clang++
+RUN printf '%s\n' '#!/bin/sh' 'exec /usr/local/bin/aarch64-linux-android-clang "$@" -lc++abi' > /usr/local/bin/aarch64-linux-android-rust-linker && chmod 0755 /usr/local/bin/aarch64-linux-android-rust-linker
 RUN printf 'int main(void) { return 0; }\n' | /usr/local/bin/aarch64-linux-android-clang -x c - -lunwind -o /tmp/android-link-check && rm /tmp/android-link-check
 ENV RUSTUP_HOME=/usr/local/rustup CARGO_HOME=/usr/local/cargo PATH=/usr/local/cargo/bin:$PATH
 RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable --target aarch64-linux-android
@@ -2252,7 +2373,7 @@ RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --pr
 
 // buildAndroidRustContainer runs the Android build in a native ARM64 container.
 // A host-architecture Clang driver links against Google's Android NDK sysroot.
-func buildAndroidRustContainer(projectDir, crateName, binaryName string, logLevel logger.LogLevel) error {
+func buildAndroidRustContainer(projectDir, crateName, binaryName string, extraPackages []string, logLevel logger.LogLevel) error {
 	engine := "docker"
 	if _, err := exec.LookPath(engine); err != nil {
 		if _, err := exec.LookPath("podman"); err != nil {
@@ -2260,13 +2381,15 @@ func buildAndroidRustContainer(projectDir, crateName, binaryName string, logLeve
 		}
 		engine = "podman"
 	}
-	tag := "guify-rust-android-arm64-v5"
-	if err := ensureRustCrossBuilderImage(engine, tag, "linux/arm64", androidRustARM64Dockerfile, logLevel); err != nil {
+	dockerfile, err := rustAndroidDockerfileWithPackages(extraPackages)
+	if err != nil {
 		return err
 	}
-	pruneAndroidRustBuilderImages(engine, tag, logLevel)
-
-	projectDir, err := filepath.Abs(projectDir)
+	tag := rustImageTag("guify-rust-android-arm64-v6", dockerfile)
+	if err := ensureRustCrossBuilderImage(engine, tag, "linux/arm64", dockerfile, logLevel); err != nil {
+		return err
+	}
+	projectDir, err = filepath.Abs(projectDir)
 	if err != nil {
 		return fmt.Errorf("resolve project directory: %w", err)
 	}
@@ -2286,9 +2409,11 @@ func buildAndroidRustContainer(projectDir, crateName, binaryName string, logLeve
 		"-e", "CARGO_HOME=/workspace/target/guify-android-container/cargo-home",
 		"-e", "CARGO_TARGET_DIR=/workspace/target",
 		"-e", "ANDROID_NDK_HOME="+ndkHome,
-		"-e", "CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="+linker,
+		"-e", "CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=/usr/local/bin/aarch64-linux-android-rust-linker",
 		"-e", "CC_aarch64_linux_android="+linker,
 		"-e", "CC_aarch64-linux-android="+linker,
+		"-e", "CXX_aarch64_linux_android=/usr/local/bin/aarch64-linux-android-clang++",
+		"-e", "CXX_aarch64-linux-android=/usr/local/bin/aarch64-linux-android-clang++",
 		"-e", "AR_aarch64_linux_android=/usr/bin/llvm-ar", tag)
 	if err := runRustContainer(engine, args, "cargo", "build", "--release", "--target", "aarch64-linux-android"); err != nil {
 		return fmt.Errorf("container Cargo build failed: %w", err)
@@ -2303,7 +2428,60 @@ func buildAndroidRustContainer(projectDir, crateName, binaryName string, logLeve
 		return nil
 	}
 	logger.Info(logLevel, "  • Built Android AArch64 executable in ARM64 Debian container: %s", destination)
+	pruneAndroidRustBuilderImages(engine, tag, logLevel)
 	return nil
+}
+
+func rustImageTag(prefix, dockerfile string) string {
+	digest := sha256.Sum256([]byte(dockerfile))
+	return prefix + "-" + fmt.Sprintf("%x", digest[:6])
+}
+
+var validDebianPackageSpec = regexp.MustCompile(`^[a-z0-9][a-z0-9+.-]*(?::[a-z0-9]+)?(?:=[a-zA-Z0-9.+:~_-]+)?$`)
+
+func rustDockerfileWithPackages(base, targetArch string, extra []string) (string, error) {
+	packages := make([]string, 0, len(extra))
+	for _, raw := range extra {
+		pkg := strings.TrimSpace(raw)
+		if pkg == "" {
+			continue
+		}
+		if !validDebianPackageSpec.MatchString(pkg) {
+			return "", fmt.Errorf("invalid Debian package spec %q", pkg)
+		}
+		name, version, hasVersion := strings.Cut(pkg, "=")
+		if !strings.Contains(name, ":") {
+			name += ":" + targetArch
+		}
+		if hasVersion {
+			name += "=" + version
+		}
+		packages = append(packages, name)
+	}
+	if len(packages) == 0 {
+		return base, nil
+	}
+	marker := "pkg-config"
+	return strings.Replace(base, marker, strings.Join(packages, " ")+" "+marker, 1), nil
+}
+
+func rustAndroidDockerfileWithPackages(extra []string) (string, error) {
+	packages := make([]string, 0, len(extra))
+	for _, pkg := range extra {
+		pkg = strings.TrimSpace(pkg)
+		if pkg == "" {
+			continue
+		}
+		if !validDebianPackageSpec.MatchString(pkg) {
+			return "", fmt.Errorf("invalid Debian package spec %q", pkg)
+		}
+		packages = append(packages, pkg)
+	}
+	if len(packages) == 0 {
+		return androidRustARM64Dockerfile, nil
+	}
+	marker := "llvm unzip &&"
+	return strings.Replace(androidRustARM64Dockerfile, marker, "llvm unzip "+strings.Join(packages, " ")+" &&", 1), nil
 }
 
 func ensureRustCrossBuilderImage(engine, tag, platform, dockerfile string, logLevel logger.LogLevel) error {
@@ -2324,25 +2502,26 @@ func ensureRustCrossBuilderImage(engine, tag, platform, dockerfile string, logLe
 // pruneAndroidRustBuilderImages removes superseded Android builder image tags
 // after the current ARM64 image is available. Other images are left untouched.
 func pruneAndroidRustBuilderImages(engine, currentTag string, logLevel logger.LogLevel) {
-	staleTags := []string{
-		"guify-rust-android-arm64-v1",
-		"guify-rust-android-arm64-v2",
-		"guify-rust-android-arm64-v3",
-		"guify-rust-android-arm64-v4",
-		"guify-rust-android-amd64-v1",
+	cmd := exec.Command(engine, "images", "--format={{.Repository}}:{{.Tag}}")
+	output, err := cmd.Output()
+	if err != nil {
+		logger.Warn(logLevel, "Could not list cached Android Rust builder images for cleanup: %v", err)
+		return
 	}
-	for _, tag := range staleTags {
-		if tag == currentTag {
+	for _, image := range strings.Split(string(output), "\n") {
+		image = strings.TrimSpace(image)
+		if image == "" || image == currentTag {
 			continue
 		}
-		if err := exec.Command(engine, "image", "inspect", tag).Run(); err != nil {
+		repo, _, found := strings.Cut(image, ":")
+		if !found || (!strings.HasPrefix(repo, "guify-rust-android-arm64") && !strings.Contains(repo, "/guify-rust-android-arm64")) {
 			continue
 		}
-		if err := exec.Command(engine, "image", "rm", "-f", tag).Run(); err != nil {
-			logger.Warn(logLevel, "Could not remove stale Android Rust builder image %s: %v", tag, err)
+		if err := exec.Command(engine, "image", "rm", "-f", image).Run(); err != nil {
+			logger.Warn(logLevel, "Could not remove stale Android Rust builder image %s: %v", image, err)
 			continue
 		}
-		logger.Info(logLevel, "Removed stale Android Rust builder image %s", tag)
+		logger.Info(logLevel, "Removed stale Android Rust builder image %s", image)
 	}
 }
 
@@ -2383,51 +2562,79 @@ func runRustContainer(engine string, args []string, command ...string) error {
 	return nil
 }
 
-// buildRustBridgeLibrary builds the generated bridge using the configured target linker.
+// buildRustBridgeLibrary builds the generated bridge through Cargo so Cargo
+// resolves path dependencies and selects compatible artifacts for each target.
 func buildRustBridgeLibrary(projectDir, bridgePath string, crateDirs []string, target, linker, destination string) error {
-	args := []string{"--edition", "2021", "--crate-type", "cdylib", "--target", target, "-C", "linker=" + linker}
-	args = append(args, bridgePath, "-o", destination)
-	depsDir := filepath.Join(projectDir, "target", target, "release", "deps")
-	hostDepsDir := filepath.Join(projectDir, "target", "release", "deps")
-	// Cargo makes both target-specific dependencies and host-built dependencies
-	// (such as procedural macros) visible when compiling a cross-target crate.
-	// The manual rustc invocation needs the same search paths to load metadata
-	// for path dependencies built by Cargo.
-	args = append(args, "-L", "dependency="+depsDir, "-L", "dependency="+hostDepsDir)
-	var crateArtifacts []string
+	projectDir, err := filepath.Abs(projectDir)
+	if err != nil {
+		return fmt.Errorf("resolve Rust project directory: %w", err)
+	}
+	bridgePath, err = filepath.Abs(bridgePath)
+	if err != nil {
+		return fmt.Errorf("resolve generated bridge path: %w", err)
+	}
+	bridgeDir := filepath.Join(projectDir, "target", "guify-rust-bridge")
+	srcDir := filepath.Join(bridgeDir, "src")
+	if err := os.MkdirAll(srcDir, 0o755); err != nil {
+		return fmt.Errorf("create Cargo bridge source directory: %w", err)
+	}
+	if err := copyDirectoryFiles(filepath.Dir(bridgePath), srcDir); err != nil {
+		return fmt.Errorf("copy bridge source files: %w", err)
+	}
+	bridgeSource, err := os.ReadFile(bridgePath)
+	if err != nil {
+		return fmt.Errorf("read generated bridge: %w", err)
+	}
+	if err := os.WriteFile(filepath.Join(srcDir, "lib.rs"), bridgeSource, 0o644); err != nil {
+		return fmt.Errorf("write Cargo bridge lib.rs: %w", err)
+	}
+
+	var manifest strings.Builder
+	manifest.WriteString("[workspace]\n\n[package]\nname = \"guify_rust_bridge\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[lib]\ncrate-type = [\"cdylib\"]\n\n[dependencies]\n")
 	for _, crateDir := range crateDirs {
+		crateDir, err = filepath.Abs(crateDir)
+		if err != nil {
+			return fmt.Errorf("resolve Rust dependency directory: %w", err)
+		}
 		crateName := getCrateName(crateDir)
 		if crateName == "" {
-			crateName = filepath.Base(crateDir)
+			crateName = strings.ReplaceAll(filepath.Base(crateDir), "-", "_")
 		}
-		rlib := findRlibInDir(depsDir, strings.ReplaceAll(crateName, "-", "_"))
-		if rlib != "" {
-			args = append(args, "--extern", fmt.Sprintf("%s=%s", crateName, rlib))
-			crateArtifacts = append(crateArtifacts, fmt.Sprintf("%s: %s", crateName, rlib))
-		} else {
-			crateArtifacts = append(crateArtifacts, fmt.Sprintf("%s: no rlib found in %s", crateName, depsDir))
-		}
+		manifest.WriteString(fmt.Sprintf("%s = { package = %s, path = %s }\n",
+			strconv.Quote(strings.ReplaceAll(crateName, "-", "_")),
+			strconv.Quote(crateName),
+			strconv.Quote(crateDir)))
 	}
-	cmd := rustCommand("rustc", args...)
-	cmd.Dir = projectDir
-	cmd.Env = append(cmd.Env, "CARGO_TARGET_"+strings.ToUpper(strings.ReplaceAll(target, "-", "_"))+"_LINKER="+linker)
+	manifestPath := filepath.Join(bridgeDir, "Cargo.toml")
+	if err := os.WriteFile(manifestPath, []byte(manifest.String()), 0o644); err != nil {
+		return fmt.Errorf("write Cargo bridge manifest: %w", err)
+	}
+
+	cargoArgs := []string{"build", "--release", "--lib", "--manifest-path", manifestPath}
+	if target != "" {
+		cargoArgs = append(cargoArgs, "--target", target)
+	}
+	cmd := rustCommand("cargo", cargoArgs...)
+	cmd.Dir = bridgeDir
+	cmd.Env = replaceEnv(cmd.Env, "CARGO_TARGET_DIR", filepath.Join(projectDir, "target"))
+	if target != "" && linker != "" {
+		targetKey := "CARGO_TARGET_" + strings.ToUpper(strings.ReplaceAll(target, "-", "_")) + "_LINKER"
+		cmd.Env = replaceEnv(cmd.Env, targetKey, linker)
+	}
 	var stdout, stderr strings.Builder
 	cmd.Stdout = io.MultiWriter(os.Stdout, &stdout)
 	cmd.Stderr = io.MultiWriter(os.Stderr, &stderr)
 	if err := cmd.Run(); err != nil {
-		return fmt.Errorf(
-			"rustc failed for target %s: %w\nworking directory: %s\ncommand: %q %q\nlinker: %s\ndependency directory: %s\ncrate artifacts: %s\nstdout:\n%s\nstderr:\n%s",
-			target,
-			err,
-			cmd.Dir,
-			cmd.Path,
-			args,
-			linker,
-			depsDir,
-			strings.Join(crateArtifacts, "; "),
-			stdout.String(),
-			stderr.String(),
-		)
+		return fmt.Errorf("Cargo bridge build failed for target %q: %w\nmanifest: %s\nstdout:\n%s\nstderr:\n%s", target, err, manifestPath, stdout.String(), stderr.String())
+	}
+
+	releaseDir := filepath.Join(projectDir, "target", "release")
+	if target != "" {
+		releaseDir = filepath.Join(projectDir, "target", target, "release")
+	}
+	artifact := filepath.Join(releaseDir, "libguify_rust_bridge.so")
+	if err := copyExecutable(artifact, destination); err != nil {
+		return fmt.Errorf("copy Cargo-built bridge library %s to %s: %w", artifact, destination, err)
 	}
 	return nil
 }

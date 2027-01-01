@@ -31,7 +31,7 @@ func main() {
 
 	switch os.Args[1] {
 	case "compile_script_with_gui_config":
-		if len(os.Args) < 14 {
+		if len(os.Args) < 15 {
 			fmt.Println("Error: compile_script_with_gui_config requires parameters")
 			os.Exit(1)
 		}
@@ -102,7 +102,9 @@ func main() {
 
 		cli_targetBuilds := os.Args[13]
 
-		err := CompileScriptWithGuiConfig(cli_inputPath, cli_scriptType, cli_outputJSON, cli_excludePackages, cli_outputBridge, cli_binaryName, cli_compile, cli_overwriteJson, cli_logLevel, cli_includeFuncParams, cli_autoOpen, cli_targetBuilds)
+		cli_dependencyTableJSON := os.Args[14]
+
+		err := CompileScriptWithGuiConfig(cli_inputPath, cli_scriptType, cli_outputJSON, cli_excludePackages, cli_outputBridge, cli_binaryName, cli_compile, cli_overwriteJson, cli_logLevel, cli_includeFuncParams, cli_autoOpen, cli_targetBuilds, cli_dependencyTableJSON)
 		if err != nil {
 			fmt.Printf("Execution Failure: %v\n", err)
 			os.Exit(1)
@@ -1049,6 +1051,58 @@ func main() {
 		cli_logLevel := logger.LogLevel(cli_logLevel_raw)
 
 		err := package_installer.InstallLocalPackage(cli_pkgPath, cli_updateFirst, cli_reinstallIfInstalled, cli_logLevel)
+		if err != nil {
+			fmt.Printf("Execution Failure: %v\n", err)
+			os.Exit(1)
+		}
+
+	case "rust_compile_dependencies_from_table":
+		if len(os.Args) < 3 {
+			fmt.Println("Error: rust_compile_dependencies_from_table requires parameters")
+			os.Exit(1)
+		}
+
+		// Parse string command line metrics safely to real types
+
+		cli_raw := os.Args[2]
+
+		_, err := rust_gen.RustCompileDependenciesFromTable(cli_raw)
+		if err != nil {
+			fmt.Printf("Execution Failure: %v\n", err)
+			os.Exit(1)
+		}
+
+	case "merge_rust_compile_dependencies":
+		if len(os.Args) < 4 {
+			fmt.Println("Error: merge_rust_compile_dependencies requires parameters")
+			os.Exit(1)
+		}
+
+		// Parse string command line metrics safely to real types
+
+		cli_configPath := os.Args[2]
+
+		cli_tableJSON := os.Args[3]
+
+		err := rust_gen.MergeRustCompileDependencies(cli_configPath, cli_tableJSON)
+		if err != nil {
+			fmt.Printf("Execution Failure: %v\n", err)
+			os.Exit(1)
+		}
+
+	case "get_rust_compile_dependencies_table_json":
+		if len(os.Args) < 4 {
+			fmt.Println("Error: get_rust_compile_dependencies_table_json requires parameters")
+			os.Exit(1)
+		}
+
+		// Parse string command line metrics safely to real types
+
+		cli_configPath := os.Args[2]
+
+		cli_logLevel := os.Args[3]
+
+		_, err := rust_gen.GetRustCompileDependenciesTableJSON(cli_configPath, cli_logLevel)
 		if err != nil {
 			fmt.Printf("Execution Failure: %v\n", err)
 			os.Exit(1)

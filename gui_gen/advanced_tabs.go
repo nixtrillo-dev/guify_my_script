@@ -560,6 +560,20 @@ func buildAdvancedExecutionLambda(action UIAction, label, actIdxStr, fieldsArrNa
 
 	cpp.WriteString(fmt.Sprintf(`
     connect(execBtn_%[1]s, &QPushButton::clicked, [%[2]s, execLogic_%[1]s, this]() {
+        QVector<TableFieldWidget*> tableWidgets;
+        bool hasActiveTableViewChanges = false;
+        for (const auto &field : %[2]s) {
+            if (std::get<1>(field) != "TABLE") continue;
+            auto *tableField = static_cast<TableFieldWidget*>(std::get<0>(field));
+            tableWidgets.append(tableField);
+            if (tableField->isEnabled() && tableField->hasActiveFiltersOrSorting()) hasActiveTableViewChanges = true;
+        }
+        if (hasActiveTableViewChanges) {
+            const auto answer = QMessageBox::question(this, "Unfiltered TABLE data",
+                "At least one TABLE field has filters or sorting active. These only change the view; the action will receive all table rows without filtering. Continue?",
+                QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel);
+            if (answer != QMessageBox::Yes) return;
+        }
         QStringList args;
         for (const auto &p : %[2]s) {
             QWidget* widget = std::get<0>(p);
@@ -637,6 +651,21 @@ func buildAdvancedExecutionLambda(action UIAction, label, actIdxStr, fieldsArrNa
                 rawVal = static_cast<QTimeEdit*>(widget)->time().toString("HH:mm:ss");
             } else if (fieldType == "LTXT") {
                 rawVal = static_cast<QTextEdit*>(widget)->toPlainText();
+            } else if (fieldType == "TABLE") {
+                TableFieldWidget* tableField = static_cast<TableFieldWidget*>(widget);
+                QStringList tableErrors;
+                QJsonArray tableRows = tableField->rows(&tableErrors);
+                if (!tableErrors.isEmpty()) {
+                    QDialog errorDialog(this);
+                    errorDialog.setWindowTitle("Table validation errors");
+                    QVBoxLayout errorLayout(&errorDialog);
+                    QTextEdit errorLog(&errorDialog); errorLog.setReadOnly(true); errorLog.setPlainText(tableErrors.join("\n"));
+                    errorLayout.addWidget(&errorLog);
+                    QPushButton closeButton("Close", &errorDialog); errorLayout.addWidget(&closeButton);
+                    QObject::connect(&closeButton, &QPushButton::clicked, &errorDialog, &QDialog::accept);
+                    errorDialog.resize(560, 320); errorDialog.exec(); return;
+                }
+                rawVal = QString::fromUtf8(QJsonDocument(tableRows).toJson(QJsonDocument::Compact));
             } else {
                 rawVal = static_cast<QLineEdit*>(widget)->text();
             }
@@ -653,6 +682,7 @@ func buildAdvancedExecutionLambda(action UIAction, label, actIdxStr, fieldsArrNa
         }
 %[5]s
 %[4]s
+        for (TableFieldWidget *tableField : tableWidgets) tableField->clearFiltersAndSorting();
         execLogic_%[1]s(args, false);
     });
 `, actIdxStr, fieldsArrName, sourceType, buildJavaScriptObjectWrapCPP(UIAction{InvokeAsObject: action.InvokeAsObject, Fields: orderedParameterFields(action.Fields)}, sourceType), parameterOrderCPP(action.Fields)))

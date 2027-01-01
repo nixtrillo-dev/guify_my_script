@@ -6,6 +6,7 @@
 package gui_gen
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 )
@@ -226,6 +227,40 @@ func buildWidgetCPP(field UIField, label, actIdxStr, varSuffix, targetLayout, fi
 		cpp.WriteString(fmt.Sprintf("    %s->addWidget(mcb_%s);\n", targetLayout, varSuffix))
 		cpp.WriteString(fmt.Sprintf("    %s.push_back({mcb_%s, \"MCB\", \"%s\"});\n", fieldsArrName, varSuffix, dataType))
 		cpp.WriteString(fmt.Sprintf("    m_uiFields[\"%[1]s::%[2]s\"] = mcb_%[3]s;\n", label, field.Name, varSuffix))
+
+	case "TABLE":
+		schemaBytes, _ := json.Marshal(field.TableSchema)
+		allowDelete, allowUpdate, allowInsert := true, true, true
+		if field.Delete != nil {
+			allowDelete = *field.Delete
+		}
+		if field.Update != nil {
+			allowUpdate = *field.Update
+		}
+		if field.Insert != nil {
+			allowInsert = *field.Insert
+		}
+		cpp.WriteString(fmt.Sprintf("    QJsonDocument tableSchemaDoc_%s = QJsonDocument::fromJson(QByteArray(\"%s\"));\n", varSuffix, cppStringLiteral(string(schemaBytes))))
+		cpp.WriteString(fmt.Sprintf("    TableFieldWidget *table_%s = new TableFieldWidget(tableSchemaDoc_%s.array(), %t, %t, %t);\n", varSuffix, varSuffix, allowInsert, allowUpdate, allowDelete))
+		cpp.WriteString(fmt.Sprintf("    %s->addWidget(table_%s);\n", targetLayout, varSuffix))
+		cpp.WriteString(fmt.Sprintf("    %s.push_back({table_%s, \"TABLE\", \"json\"});\n", fieldsArrName, varSuffix))
+		cpp.WriteString(fmt.Sprintf("    m_uiFields[\"%[1]s::%[2]s\"] = table_%[3]s;\n", label, field.Name, varSuffix))
+		if len(field.JsonEndpoints.TableEndpoint) > 0 {
+			cpp.WriteString("    {\n        QStringList tableArgs;\n")
+			for _, arg := range field.JsonEndpoints.TableEndpoint {
+				cpp.WriteString(fmt.Sprintf("        tableArgs.append(resolveDynamicPath(\"%s\", \"%s\"));\n", cppStringLiteral(arg), cppStringLiteral(label)))
+			}
+			cpp.WriteString(fmt.Sprintf("        QJsonDocument tableDoc = fetchJsonEndpoint(QJsonArray::fromStringList(tableArgs), \"%s\");\n        QStringList tableErrors;\n        if (!tableDoc.isNull()) table_%s->loadRows(tableDoc.isArray() ? QJsonValue(tableDoc.array()) : QJsonValue(tableDoc.object()), true, &tableErrors);\n", cppStringLiteral(label), varSuffix))
+			cpp.WriteString("    }\n")
+		}
+		if len(field.JsonEndpoints.GetDefaultsEndpoint) > 0 {
+			cpp.WriteString("    {\n        QStringList defaultTableArgs;\n")
+			for _, arg := range field.JsonEndpoints.GetDefaultsEndpoint {
+				cpp.WriteString(fmt.Sprintf("        defaultTableArgs.append(resolveDynamicPath(\"%s\", \"%s\"));\n", cppStringLiteral(arg), cppStringLiteral(label)))
+			}
+			cpp.WriteString(fmt.Sprintf("        if (!table_%s->hasRows()) { QJsonDocument defaultTableDoc = fetchJsonEndpoint(QJsonArray::fromStringList(defaultTableArgs), \"%s\"); if (!defaultTableDoc.isNull()) { QJsonValue defaultTableValue = defaultTableDoc.isArray() ? QJsonValue(defaultTableDoc.array()) : QJsonValue(defaultTableDoc.object()); QString defaultTablePath = resolveDynamicPath(\"%s\", \"%s\"); if (!defaultTablePath.isEmpty()) defaultTableValue = getNestedValue(defaultTableDoc, defaultTablePath); table_%s->loadRows(defaultTableValue, false); } }\n", varSuffix, cppStringLiteral(label), cppStringLiteral(field.JsonEndpoints.PathToDefault), cppStringLiteral(label), varSuffix))
+			cpp.WriteString("    }\n")
+		}
 
 	case "CK":
 		cpp.WriteString(fmt.Sprintf("    QCheckBox *ck_%s = new QCheckBox();\n", varSuffix))

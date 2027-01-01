@@ -16,7 +16,11 @@ import (
 )
 
 // CompileScriptWithGuiConfig strings together the JSON schema generation and the C++ bridge construction.
-func CompileScriptWithGuiConfig(inputPath, scriptType, outputJSON, excludePackages, outputBridge, binaryName string, compile bool, overwriteJson bool, logLevel string, includeFuncParams bool, autoOpen bool, targetBuilds string) error {
+func CompileScriptWithGuiConfig(inputPath, scriptType, outputJSON, excludePackages, outputBridge, binaryName string, compile bool, overwriteJson bool, logLevel string, includeFuncParams bool, autoOpen bool, targetBuilds string, dependencyTableJSON ...string) error {
+	compileDepsJSON := "[]"
+	if len(dependencyTableJSON) > 0 {
+		compileDepsJSON = dependencyTableJSON[0]
+	}
 	parsedLogLevel := logger.ParseLogLevel(logLevel)
 
 	// If scriptType is empty, determine it dynamically from the file extension
@@ -243,10 +247,18 @@ func CompileScriptWithGuiConfig(inputPath, scriptType, outputJSON, excludePackag
 		if err := config_gen.GenerateGUIConfig(absBridge, outputJSON, binaryName, overwriteJson, logLevel, autoOpen); err != nil {
 			return fmt.Errorf("RUST: JSON generation failed: %w", err)
 		}
+		if err := rust_gen.MergeRustCompileDependencies(outputJSON, compileDepsJSON); err != nil {
+			return fmt.Errorf("RUST: failed updating compile dependencies in JSON config: %w", err)
+		}
 
 		// 3. Compile the local RUST binary assets if requested (from generate_rust_bridge.go)
 		if compile {
-			if err := rust_gen.CompileRust(targetDir, absBridge, binaryName, logLevel, targetBuilds); err != nil {
+			deps, err := rust_gen.RustCompileDependenciesFromTable(compileDepsJSON)
+			if err != nil {
+				return fmt.Errorf("RUST: invalid compile dependency table: %w", err)
+			}
+			aptDeps := map[string][]string{"amd64": deps.AMD64, "aarch64": deps.AArch64}
+			if err := rust_gen.CompileRustWithDependencies(targetDir, absBridge, binaryName, logLevel, targetBuilds, aptDeps); err != nil {
 				return fmt.Errorf("RUST: compilation failed: %w", err)
 			}
 		}

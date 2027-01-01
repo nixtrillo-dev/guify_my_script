@@ -191,6 +191,18 @@ void MainWindow::clearWidgetValue(QWidget* targetWidget) {
 }
 
 void MainWindow::updateWidgetOptions(QWidget* targetWidget, const QJsonObject& meta, const QJsonObject& endpoints, const QString& actionLabel) {
+    if (meta["type"].toString() == "TABLE") {
+        auto *tableField = static_cast<TableFieldWidget*>(targetWidget);
+        QJsonArray tableEndpoint = endpoints["table_endpoint"].toArray();
+        if (!tableEndpoint.isEmpty()) {
+            QJsonDocument tableDoc = fetchJsonEndpoint(tableEndpoint, actionLabel);
+            if (!tableDoc.isNull()) {
+                QStringList errors;
+                tableField->loadRows(tableDoc.isArray() ? QJsonValue(tableDoc.array()) : QJsonValue(tableDoc.object()), true, &errors);
+            }
+        }
+        return;
+    }
     QJsonArray optionsEndpointArr = endpoints["array_endpoint"].toArray();
     QString optionsPathTemplate = endpoints["path_to_array"].toString();
 
@@ -247,6 +259,22 @@ void MainWindow::updateWidgetOptions(QWidget* targetWidget, const QJsonObject& m
 }
 
 void MainWindow::updateWidgetDefaultValue(QWidget* targetWidget, const QJsonObject& meta, const QJsonObject& endpoints, const QString& actionLabel, const QString& fieldName) {
+    if (meta["type"].toString() == "TABLE") {
+        auto *tableField = static_cast<TableFieldWidget*>(targetWidget);
+        if (tableField->hasRows()) return;
+        QJsonArray endpoint = endpoints["get_defaults_endpoint"].toArray();
+        if (!endpoint.isEmpty()) {
+            QJsonDocument doc = fetchJsonEndpoint(endpoint, actionLabel);
+            if (!doc.isNull()) {
+                QStringList errors;
+                QJsonValue value = doc.isArray() ? QJsonValue(doc.array()) : QJsonValue(doc.object());
+                QString path = resolveDynamicPath(endpoints["path_to_default"].toString(), actionLabel);
+                if (!path.isEmpty()) value = getNestedValue(doc, path);
+                tableField->loadRows(value, false, &errors);
+            }
+        }
+        return;
+    }
     QString newVal = "";
     bool dynamicFound = false;
 

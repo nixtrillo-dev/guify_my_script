@@ -28,4 +28,4 @@ if [ ! -x "$EXEC" ]; then
     exit 1
 fi
 
-"$EXEC" compile_script_with_gui_config ../ 'GO' ../guify_my_script_config.json '' ../main.go ../guify_my_script 1 0 "INFO" 0 0 "$TARGET_ARCH"
+"$EXEC" compile_script_with_gui_config ../ 'GO' ../guify_my_script_config.json '' ../main.go ../guify_my_script 1 0 "INFO" 0 0 "$TARGET_ARCH" ''
